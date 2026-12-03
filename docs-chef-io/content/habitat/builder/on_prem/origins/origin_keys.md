@@ -10,12 +10,12 @@ title = "Habitat origin keys"
 +++
 
 When you create an origin, Chef Habitat On-prem Builder automatically generates _origin keys_.
-Origin key cryptography is asymmetric: it has a public origin key that you can distribute freely, and a private origin key that you should distribute only to users belonging to the origin.
+Origin key cryptography is asymmetric: it has a public origin key that you can distribute freely, and a private origin key that you should share only with trusted users who need to sign artifacts.
 
 Chef Habitat uses origin keys in the following ways:
 
-- When you build an artifact in your local environment, Chef Habitat signs the artifact with a public key.
-- When you upload an artifact to Chef Habitat On-prem Builder, Chef Habitat verifies that the artifact was signed with its public key.
+- When you build an artifact in your local environment, Chef Habitat signs the artifact with the private origin key.
+- When you upload an artifact to Chef Habitat On-prem Builder, Chef Habitat verifies the signature with the public origin key.
 - When you install an artifact on a Chef Habitat Supervisor, Chef Habitat uses the public origin key to authorize the artifact's installation; Chef Habitat only installs artifacts for which it has the public origin key.
 - When you download an artifact to your local environment, Chef Habitat uses the public origin key to verify the artifact's integrity before it starts the installation.
 
@@ -28,12 +28,20 @@ Chef Habitat uses origin keys in the following ways:
 
 ## Key access
 
-All Chef Habitat On-prem Builder users with access to the origin can view the origin public key revisions in the origin key tab (**Builder** > **Origin** > **Keys**) and download the origin public key, but only origin members with the administrator or owner roles can view or download the origin private key, or change the origin key pair.
+Anyone can list and download an origin's public signing keys.
+Origin members can see the latest private key's name in the **Keys** tab (**Builder** > **Origin** > **Keys**), but downloading the private key requires the Member role or higher.
+The Read-Only role cannot download the private key.
 
-| Keys Actions | Read-Only | Member | Maintainer | Administrator | Owner |
-|---------|-------|-------|-------|-------|-------|
-| View keys | Y | Y | Y | Y | Y |
-| Add/Update/Delete keys | N | N | N | Y | Y |
+| Key action | Read-Only | Member | Maintainer | Administrator | Owner |
+|---|---|---|---|---|---|
+| List and download public keys | Y | Y | Y | Y | Y |
+| See the latest private key's name in the UI | Y | Y | Y | Y | Y |
+| Download the latest private key | N | Y | Y | Y | Y |
+| Upload public or private keys | N | N | N | Y | Y |
+| Delete a private key | N | N | N | N | Y |
+
+Only the origin's owner can delete a private key.
+Deleting a private key does not delete the corresponding public key.
 
 ## Key filename format
 
@@ -57,17 +65,20 @@ testorigin-20190416223046.sig.key
 ## Get origin keys
 
 When you create an origin, Chef Habitat On-prem Builder automatically generates an origin key pair and saves both keys. To view an origin's keys on Chef Habitat On-prem Builder, navigate to the origin and select **Keys**.
-Anyone can view and download an origin's public keys, but only origin owners and administrators can view or download an origin private key, or change the origin key pair.
+Anyone can list and download an origin's public keys.
+Origin members with the Member role or higher can download the latest private key.
 
 ![Viewing your origin keys](/images/habitat/on_prem_builder/origin-keys.png)
 
 ### Download origin keys
 
-To download your private or public origin key, select {{< icons class="material-symbols-outlined icon-filled" icon="download_2" >}} **Download this key** under the **Actions** heading.
+To download a public key, select {{< icons class="material-symbols-outlined icon-filled" icon="download_2" >}} **Download this key** under the **Actions** heading.
+Members with the Member role or higher can use the same action to download the latest private key.
 
 ### Upload origin keys
 
-To upload a public or private origin key in Chef Habitat On-prem Builder, select either **Upload a private key** or **Upload a public key** and paste your key into the dialog box that appears.
+Administrators and owners can upload a public or private origin key in Chef Habitat On-prem Builder.
+Select either **Upload a private key** or **Upload a public key** and paste your key into the dialog box that appears.
 
 ## Manage origin keys with the CLI
 

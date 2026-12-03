@@ -35,6 +35,7 @@ Member
 
 - Inherits all Read-Only permissions.
 - Can upload packages to the unstable channel and trigger build jobs in unstable.
+- Can download the latest private origin signing key.
 - Can't promote packages or modify channels, keys, settings, or integrations.
 - Can't manage origin membership, roles, or secrets.
 
@@ -47,7 +48,8 @@ Maintainer
 Administrator
 
 - Inherits all Maintainer permissions.
-- Can manage origin keys, membership roles, and secrets.
+- Can upload public and private keys, and manage membership roles.
+- Can't delete private origin keys.
 - Can't transfer or delete the origin.
 
 Owner
@@ -56,6 +58,8 @@ Owner
 - Can perform all actions available to Administrators and more.
 
 Also, see the following table of role permissions:
+
+Anyone can list and download an origin's public signing keys, including users who don't belong to the origin.
 
 | Action                           | Read-Only | Member | Maintainer | Administrator | Owner |
 | -------------------------------- | --------- | ------ | ---------- | ------------- | ----- |
@@ -67,8 +71,11 @@ Also, see the following table of role permissions:
 | View channels                    | Y         | Y      | Y          | Y             | Y     |
 | Add/Update/Delete channels       | N         | N      | Y          | Y             | Y     |
 | **Origin Keys**                  |           |        |            |               |       |
-| View keys                        | Y         | Y      | Y          | Y             | Y     |
-| Add/Update/Delete keys           | N         | N      | N          | Y             | Y     |
+| List and download public keys    | Y         | Y      | Y          | Y             | Y     |
+| View latest private key name in UI | Y       | Y      | Y          | Y             | Y     |
+| Download latest private key      | N         | Y      | Y          | Y             | Y     |
+| Upload keys                      | N        | N      | N          | Y             | Y     |
+| Delete private keys              | N         | N      | N          | N             | Y     |
 | **Origin Membership**            |           |        |            |               |       |
 | View origin membership           | Y         | Y      | Y          | Y             | Y     |
 | View invitations                 | Y         | Y      | Y          | Y             | Y     |
