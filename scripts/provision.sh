@@ -146,17 +146,19 @@ configure() {
   fi
 
   mkdir -p /hab/user/builder-api/config
-  export S3_BACKEND="seaweedfs"
-  local artifact_endpoint=${SEAWEEDFS_ENDPOINT:-http://localhost:${SEAWEEDFS_PORT:-9001}}
-  local artifact_key=${SEAWEEDFS_ACCESS_KEY:-$MINIO_ACCESS_KEY}
-  local artifact_secret=${SEAWEEDFS_SECRET_KEY:-$MINIO_SECRET_KEY}
-  local artifact_bucket=${SEAWEEDFS_BUCKET_NAME:-$MINIO_BUCKET}
+  local artifact_endpoint artifact_key artifact_secret artifact_bucket
   if [ "${S3_ENABLED:-false}" = "true" ]; then
-    S3_BACKEND="aws"
+    export S3_BACKEND="aws"
     artifact_endpoint=$S3_REGION
     artifact_key=$S3_ACCESS_KEY
     artifact_secret=$S3_SECRET_KEY
     artifact_bucket=$S3_BUCKET
+  else
+    export S3_BACKEND="seaweedfs"
+    artifact_endpoint=${SEAWEEDFS_ENDPOINT:-http://localhost:${SEAWEEDFS_PORT:-9001}}
+    artifact_key=${SEAWEEDFS_ACCESS_KEY:-$MINIO_ACCESS_KEY}
+    artifact_secret=${SEAWEEDFS_SECRET_KEY:-$MINIO_SECRET_KEY}
+    artifact_bucket=${SEAWEEDFS_BUCKET_NAME:-$MINIO_BUCKET}
   fi
   if [ "${ARTIFACTORY_ENABLED:-false}" = "true" ]; then
     FEATURES_ENABLED="ARTIFACTORY"
@@ -365,11 +367,13 @@ start_artifact_storage() {
       load_config
       s3api head-bucket --bucket "$bucket_name" >/dev/null
       manifest=$1/svc/builder-seaweedfs/var/migration/source-manifest.json
-      if [[ -f "$manifest" ]] && [[ $(jq length "$manifest") != 0 ]]; then
+      # Only probe the original artifact immediately after a migration. On later
+      # upgrades it may have legitimately been deleted from the destination.
+      if [[ "$2" == true && -f "$manifest" ]] && [[ $(jq length "$manifest") != 0 ]]; then
         key=$(jq -r ".[0].Key" "$manifest")
         s3api get-object --bucket "$bucket_name" --key "$key" /dev/null >/dev/null
       fi
-    ' _ "/hab" >/dev/null 2>&1; then break; fi
+    ' _ "/hab" "$migrate" >/dev/null 2>&1; then break; fi
     sleep 2
   done
   if ((attempt == 60)); then
@@ -427,6 +431,9 @@ start_frontend() {
   start_memcached
   start_api
   start_api_proxy
+  # Reloading existing specs preserves desired=down from migration/retry.
+  sudo hab svc start "${BLDR_ORIGIN}/builder-api"
+  sudo hab svc start "${BLDR_ORIGIN}/builder-api-proxy"
 }
 
 set_pg_password() {
