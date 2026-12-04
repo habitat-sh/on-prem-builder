@@ -145,27 +145,20 @@ configure() {
     LOAD_BALANCED="true"
   fi
 
-  # don't write out the builder-minio user.toml if using S3 or Artifactory directly
-  if [ "${S3_ENABLED:-false}" = "false" ] && [ "${ARTIFACTORY_ENABLED:-false}" = "false" ]; then
-    if [ "${FRONTEND_INSTALL:-0}" != 1 ]; then
-      user_toml_warn builder-minio
-      mkdir -p /hab/user/builder-minio/config
-      cat <<-EOT >/hab/user/builder-minio/config/user.toml
-				key_id = "$MINIO_ACCESS_KEY"
-				secret_key = "$MINIO_SECRET_KEY"
-				bucket_name = "$MINIO_BUCKET"
-			EOT
-    fi
-  fi
-
   mkdir -p /hab/user/builder-api/config
-  export S3_BACKEND="minio"
+  local artifact_endpoint artifact_key artifact_secret artifact_bucket
   if [ "${S3_ENABLED:-false}" = "true" ]; then
-    S3_BACKEND="aws"
-    MINIO_ENDPOINT=$S3_REGION
-    MINIO_ACCESS_KEY=$S3_ACCESS_KEY
-    MINIO_SECRET_KEY=$S3_SECRET_KEY
-    MINIO_BUCKET=$S3_BUCKET
+    export S3_BACKEND="aws"
+    artifact_endpoint=$S3_REGION
+    artifact_key=$S3_ACCESS_KEY
+    artifact_secret=$S3_SECRET_KEY
+    artifact_bucket=$S3_BUCKET
+  else
+    export S3_BACKEND="seaweedfs"
+    artifact_endpoint=${SEAWEEDFS_ENDPOINT:-http://localhost:${SEAWEEDFS_PORT:-9001}}
+    artifact_key=${SEAWEEDFS_ACCESS_KEY:-$MINIO_ACCESS_KEY}
+    artifact_secret=${SEAWEEDFS_SECRET_KEY:-$MINIO_SECRET_KEY}
+    artifact_bucket=${SEAWEEDFS_BUCKET_NAME:-$MINIO_BUCKET}
   fi
   if [ "${ARTIFACTORY_ENABLED:-false}" = "true" ]; then
     FEATURES_ENABLED="ARTIFACTORY"
@@ -202,10 +195,10 @@ configure() {
 
 		[s3]
 		backend = "$S3_BACKEND"
-		key_id = "$MINIO_ACCESS_KEY"
-		secret_key = "$MINIO_SECRET_KEY"
-		endpoint = "$MINIO_ENDPOINT"
-		bucket_name = "$MINIO_BUCKET"
+		key_id = "$artifact_key"
+		secret_key = "$artifact_secret"
+		endpoint = "$artifact_endpoint"
+		bucket_name = "$artifact_bucket"
 
 		[artifactory]
 		api_url = "$ARTIFACTORY_API_URL"
@@ -286,6 +279,112 @@ start_minio() {
   sudo hab svc load "${BLDR_MINIO_ORIGIN:=$BLDR_ORIGIN}/builder-minio" --channel "${BLDR_MINIO_CHANNEL:=$BLDR_CHANNEL}" --force
 }
 
+storage_toml_string() {
+  printf '%s' "$1" | sudo hab pkg exec core/jq-static jq -Rs .
+}
+
+stop_storage_service() {
+  local name=$1 pid="" attempt
+  if [[ -f "/hab/sup/default/specs/$name.spec" ]]; then
+    if [[ -f "/hab/svc/$name/PID" ]]; then pid=$(cat "/hab/svc/$name/PID"); fi
+    local origin=$BLDR_ORIGIN
+    if [[ "$name" == builder-seaweedfs ]]; then origin=${BLDR_SEAWEEDFS_ORIGIN:-$BLDR_ORIGIN}; fi
+    sudo hab svc stop "$origin/$name"
+    for ((attempt = 0; attempt < 60; attempt++)); do
+      if [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then return; fi
+      sleep 1
+    done
+    echo "ERROR: $name did not stop; refusing to migrate with active writers." >&2
+    return 1
+  fi
+}
+
+start_artifact_storage() {
+  local ident="${BLDR_SEAWEEDFS_ORIGIN:-$BLDR_ORIGIN}/builder-seaweedfs"
+  local channel=${BLDR_SEAWEEDFS_CHANNEL:-$BLDR_CHANNEL}
+  local migrate=false config attempt
+  local state=/hab/svc/builder-seaweedfs/var/migration
+  sudo hab pkg install core/jq-static
+  stop_storage_service builder-api-proxy
+  stop_storage_service builder-api
+  stop_storage_service builder-seaweedfs
+
+  if [[ -d "/hab/svc/builder-minio/data" && ! -f "$state/complete.json" ]]; then
+    migrate=true
+    # Reuse the original MinIO credentials/configuration and data. Uninstalling
+    # the previous Builder release preserves these directories.
+    if [[ ! -f "/hab/user/builder-minio/config/user.toml" ]]; then
+      sudo mkdir -p "/hab/user/builder-minio/config"
+      config=$(mktemp)
+      {
+        printf 'key_id = %s\n' "$(storage_toml_string "$MINIO_ACCESS_KEY")"
+        printf 'secret_key = %s\n' "$(storage_toml_string "$MINIO_SECRET_KEY")"
+        printf 'bucket_name = %s\n' "$(storage_toml_string "$MINIO_BUCKET")"
+      } >"$config"
+      sudo install -o root -g hab -m 0640 "$config" "/hab/user/builder-minio/config/user.toml"
+      rm -f "$config"
+    fi
+    start_minio
+    sudo hab svc start "${BLDR_MINIO_ORIGIN:-$BLDR_ORIGIN}/builder-minio"
+    for ((attempt = 0; attempt < 60; attempt++)); do
+      if curl --fail --silent --max-time 2 "${MINIO_ENDPOINT%/}/minio/health/ready" >/dev/null; then break; fi
+      sleep 2
+    done
+    if ((attempt == 60)); then
+      echo "ERROR: MinIO is unavailable; original data retained. Keep Builder stopped and retry." >&2
+      return 1
+    fi
+  fi
+
+  # Keep a distinct port so MinIO remains available throughout copying and
+  # verification. Existing MINIO_* variables remain the source configuration.
+  config=$(mktemp)
+  {
+    printf 'bind_address = %s\n' "$(storage_toml_string "${SEAWEEDFS_BIND_ADDRESS:-127.0.0.1}")"
+    printf 'bind_port = %s\n' "${SEAWEEDFS_PORT:-9001}"
+    printf 'key_id = %s\n' "$(storage_toml_string "${SEAWEEDFS_ACCESS_KEY:-$MINIO_ACCESS_KEY}")"
+    printf 'secret_key = %s\n' "$(storage_toml_string "${SEAWEEDFS_SECRET_KEY:-$MINIO_SECRET_KEY}")"
+    printf 'bucket_name = %s\n' "$(storage_toml_string "${SEAWEEDFS_BUCKET_NAME:-$MINIO_BUCKET}")"
+    printf '\n[migration]\nenabled = %s\n' "$migrate"
+    printf 'source_endpoint = %s\n' "$(storage_toml_string "$MINIO_ENDPOINT")"
+    printf 'source_bucket = %s\n' "$(storage_toml_string "$MINIO_BUCKET")"
+    printf 'source_key_id = %s\n' "$(storage_toml_string "$MINIO_ACCESS_KEY")"
+    printf 'source_secret_key = %s\n' "$(storage_toml_string "$MINIO_SECRET_KEY")"
+  } >"$config"
+  sudo mkdir -p "/hab/user/builder-seaweedfs/config"
+  sudo install -o root -g hab -m 0640 "$config" "/hab/user/builder-seaweedfs/config/user.toml"
+  rm -f "$config"
+
+  # pkg install blocks until the install hook succeeds; svc load is asynchronous.
+  # On failure the API remains stopped, its config unchanged, and MinIO available.
+  sudo hab pkg install "$ident" --channel "$channel"
+  sudo hab svc load "$ident" --channel "$channel" --force
+  sudo hab svc start "$ident"
+  for ((attempt = 0; attempt < 60; attempt++)); do
+    if sudo hab pkg exec "$ident" bash -c '
+      set -euo pipefail
+      source "$1/svc/builder-seaweedfs/config/hook-helper.sh"
+      load_config
+      s3api head-bucket --bucket "$bucket_name" >/dev/null
+      manifest=$1/svc/builder-seaweedfs/var/migration/source-manifest.json
+      # Only probe the original artifact immediately after a migration. On later
+      # upgrades it may have legitimately been deleted from the destination.
+      if [[ "$2" == true && -f "$manifest" ]] && [[ $(jq length "$manifest") != 0 ]]; then
+        key=$(jq -r ".[0].Key" "$manifest")
+        s3api get-object --bucket "$bucket_name" --key "$key" /dev/null >/dev/null
+      fi
+    ' _ "/hab" "$migrate" >/dev/null 2>&1; then break; fi
+    sleep 2
+  done
+  if ((attempt == 60)); then
+    echo "ERROR: SeaweedFS is not ready. Keep Builder stopped; MinIO data retained." >&2
+    return 1
+  fi
+  if [[ -f "/hab/sup/default/specs/builder-minio.spec" ]]; then
+    sudo hab svc unload "${BLDR_MINIO_ORIGIN:-$BLDR_ORIGIN}/builder-minio"
+  fi
+}
+
 start_memcached() {
   sudo hab svc load "${BLDR_ORIGIN}/builder-memcached" --channel "${BLDR_CHANNEL}" --force
 }
@@ -332,6 +431,9 @@ start_frontend() {
   start_memcached
   start_api
   start_api_proxy
+  # Reloading existing specs preserves desired=down from migration/retry.
+  sudo hab svc start "${BLDR_ORIGIN}/builder-api"
+  sudo hab svc start "${BLDR_ORIGIN}/builder-api-proxy"
 }
 
 set_pg_password() {
@@ -355,10 +457,10 @@ start_builder() {
     start_datastore
     set_pg_password
   fi
-  configure
   if [ "${ARTIFACTORY_ENABLED:-false}" = "false" ] && [ "${S3_ENABLED:-false}" = "false" ]; then
-    start_minio
+    start_artifact_storage
   fi
+  configure
   start_frontend
   sleep 2
   generate_bldr_keys
@@ -433,8 +535,7 @@ install_minio() {
   fi
 
   start_init
-  configure
-  start_minio
+  start_artifact_storage
   sleep 4
 }
 
@@ -458,7 +559,8 @@ Help() {
 
 		  --install-postgresql  Provision the datastore only.
 
-		  --install-minio       Provision the minio server only.
+		  --install-seaweedfs   Provision artifact storage, migrating existing MinIO data.
+		  --install-minio       Alias for --install-seaweedfs.
 
 	EOF
 }
@@ -514,7 +616,7 @@ else
       export FRONTEND_INSTALL=1
     elif [ "$arg" == "--install-postgresql" ]; then
       export POSTGRESQL_INSTALL=1
-    elif [ "$arg" == "--install-minio" ]; then
+    elif [[ "$arg" == "--install-minio" || "$arg" == "--install-seaweedfs" ]]; then
       export MINIO_INSTALL=1
     else
       echo "ERROR: Invalid argument provided"

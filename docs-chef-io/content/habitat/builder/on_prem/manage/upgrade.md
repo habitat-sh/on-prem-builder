@@ -28,6 +28,30 @@ If the upgrade fails, you can restore your backed-up data and roll back to an ea
 
 If you store data on your own external PostgreSQL or S3-compliant storage, then you don't need to worry about upgrading the MinIO or PostgreSQL packages installed with Habitat Builder.
 
+### MinIO to SeaweedFS migration
+
+The installer automatically copies an existing local MinIO depot before changing
+the API configuration. Keep `MINIO_*` unchanged in `bldr.env`. SeaweedFS uses
+port 9001 by default so MinIO remains available during copying. Stop all API
+writers, including remote frontends, and allow space for the destination data
+plus two temporary copies of the largest artifact. The hook verifies copied
+bytes with SHA-256 and checks that the source inventory has not changed.
+
+On failure, installation returns nonzero and keeps the local API stopped with
+its original configuration. MinIO data and configuration are retained. Inspect
+`/hab/svc/builder-seaweedfs/logs/install.stdout.log` and
+`/hab/svc/builder-seaweedfs/var/migration/seaweedfs.log`, correct the problem, and
+rerun installation. After a crash, confirm the hook and temporary server have
+stopped before removing the empty `var/migration/lock` directory and retrying.
+Retain `var/migration/complete.json`: later upgrades use it to skip copying the
+old MinIO snapshot over newer SeaweedFS data.
+
+For split deployments, upgrade storage with `--install-seaweedfs` first, then
+update each frontend's `SEAWEEDFS_ENDPOINT`. `--install-minio` remains an alias.
+To recover on MinIO after a failed migration, stop SeaweedFS, restore the previous
+API configuration/release, and start MinIO. After a successful cutover, account
+for any subsequent SeaweedFS writes before rolling back.
+
 ## Upgrade Chef Habitat On-Prem Builder
 
 To upgrade Chef Habitat On-Prem Builder, follow these steps:
