@@ -283,6 +283,28 @@ storage_toml_string() {
   printf '%s' "$1" | sudo hab pkg exec core/jq-static jq -Rs .
 }
 
+read_legacy_minio_bucket() {
+  local minio_user_config=/hab/user/builder-minio/config/user.toml source_bucket="" line
+  if [[ ! -f "$minio_user_config" && -f /hab/svc/builder-minio/user.toml ]]; then
+    minio_user_config=/hab/svc/builder-minio/user.toml
+  fi
+  if [[ ! -r "$minio_user_config" ]]; then
+    echo "ERROR: Cannot read the legacy MinIO user.toml to determine its bucket" >&2; return 1
+  fi
+  local bucket_pattern="^[[:space:]]*bucket_name[[:space:]]*=[[:space:]]*(\"([a-zA-Z0-9._-]+)\"|'([a-zA-Z0-9._-]+)')[[:space:]]*(#.*)?$"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ ^[[:space:]]*\[ ]]; then break; fi
+    if [[ "$line" =~ $bucket_pattern ]]; then
+      source_bucket=${BASH_REMATCH[2]}${BASH_REMATCH[3]}
+      break
+    fi
+  done <"$minio_user_config"
+  if [[ -z "$source_bucket" || "$source_bucket" == "." || "$source_bucket" == ".." ]]; then
+    echo "ERROR: Legacy MinIO user.toml has no valid root bucket_name setting" >&2; return 1
+  fi
+  printf '%s\n' "$source_bucket"
+}
+
 stop_storage_service() {
   local name=$1 pid="" attempt
   if [[ -f "/hab/sup/default/specs/$name.spec" ]]; then
@@ -303,7 +325,8 @@ stop_storage_service() {
 start_artifact_storage() {
   local ident="${BLDR_SEAWEEDFS_ORIGIN:-$BLDR_ORIGIN}/builder-seaweedfs"
   local channel=${BLDR_SEAWEEDFS_CHANNEL:-$BLDR_CHANNEL}
-  local config attempt package_path completed_before=""
+  local config attempt package_path completed_before="" legacy_bucket=""
+  local destination_bucket=${SEAWEEDFS_BUCKET_NAME:-$MINIO_BUCKET}
   local state=/hab/svc/builder-seaweedfs/var/migration
   sudo hab pkg install core/jq-static
   stop_storage_service builder-api-proxy
@@ -318,8 +341,7 @@ start_artifact_storage() {
     printf 'bind_port = %s\n' "${SEAWEEDFS_PORT:-9001}"
     printf 'key_id = %s\n' "$(storage_toml_string "${SEAWEEDFS_ACCESS_KEY:-$MINIO_ACCESS_KEY}")"
     printf 'secret_key = %s\n' "$(storage_toml_string "${SEAWEEDFS_SECRET_KEY:-$MINIO_SECRET_KEY}")"
-    printf 'bucket_name = %s\n' "$(storage_toml_string "${SEAWEEDFS_BUCKET_NAME:-$MINIO_BUCKET}")"
-    printf '\n[migration]\nsource_bucket = %s\n' "$(storage_toml_string "$MINIO_BUCKET")"
+    printf 'bucket_name = %s\n' "$(storage_toml_string "$destination_bucket")"
   } >"$config"
   sudo mkdir -p "/hab/user/builder-seaweedfs/config"
   sudo install -o root -g hab -m 0640 "$config" "/hab/user/builder-seaweedfs/config/user.toml"
@@ -328,20 +350,28 @@ start_artifact_storage() {
   if [[ -f "$state/complete.json" ]]; then completed_before=$(sha256sum <"$state/complete.json"); fi
   sudo hab pkg install "$ident" --channel "$channel"
   package_path=$(sudo hab pkg path "$ident")
-  if [[ ! -f "$package_path/config_install/migrate.sh" ]]; then
-    echo "ERROR: Install a builder-seaweedfs release with automatic migration and init recovery support. MinIO data retained." >&2
+  if [[ ! -f "$package_path/hooks/install" ]]; then
+    echo "ERROR: Install a builder-seaweedfs release with the MinIO migration install hook. MinIO data retained." >&2
     return 1
   fi
-  # Init runs the same detector/resumer even if Habitat skipped the install hook.
+  # A valid completion marker needs no legacy configuration. Otherwise discover
+  # the source exactly as the install hook does, independently of MINIO_BUCKET.
+  if [[ -d /hab/svc/builder-minio/data ]] &&
+     ! sudo hab pkg exec core/jq-static jq -e --arg bucket "$destination_bucket" '
+       .identity.destination_bucket == $bucket and
+       .identity.legacy_data_path == "/hab/svc/builder-minio/data" and
+       (.identity.source_bucket | type == "string" and length > 0) and
+       (.objects | type == "number" and . >= 0 and . == floor)
+     ' "$state/complete.json" >/dev/null 2>&1; then
+    legacy_bucket=$(read_legacy_minio_bucket) || return 1
+  fi
+  # Package installation is the only migration entry point.
   sudo hab svc load "$ident" --channel "$channel" --force
   sudo hab svc start "$ident"
   for ((attempt = 0; attempt < 60; attempt++)); do
     if sudo hab pkg exec "$ident" bash -c '
       set -euo pipefail
       state=$1/svc/builder-seaweedfs/var/migration
-      # Wait for the hook rather than polling a PID or imposing the ordinary
-      # startup timeout on a potentially long migration. Open the lock read-only.
-      if [[ -f "$state/migration.lock" ]]; then flock -s 9 9<"$state/migration.lock"; fi
       # PID is published for the runtime, after init completes. A responsive
       # temporary migration server alone must never permit API cutover.
       pid=$(cat "$1/svc/builder-seaweedfs/PID")
@@ -367,6 +397,13 @@ start_artifact_storage() {
         aws --endpoint-url "http://$address:$port" --cli-connect-timeout 2 --cli-read-timeout 5 s3api "$@"
       }
       s3api head-bucket --bucket "$bucket_name" >/dev/null
+      # An already-successful install hook can be skipped by Habitat. Never cut
+      # over an existing legacy artifact bucket to an empty destination without
+      # valid completion evidence; use a new package release to run migration.
+      if [[ -n "$3" && -d "$1/svc/builder-minio/data/$3" ]]; then
+        objects=$(s3api list-objects-v2 --bucket "$bucket_name" --max-keys 1 --no-paginate)
+        jq -e ".Contents | length > 0" <<<"$objects" >/dev/null || exit 1
+      fi
       # Only read the historical manifest when this upgrade actually copied data.
       if [[ -f "$state/complete.json" ]] && [[ $(sha256sum <"$state/complete.json") != "$2" ]]; then
         manifest=$state/source-manifest.json
@@ -376,11 +413,11 @@ start_artifact_storage() {
           s3api get-object --bucket "$bucket_name" --key "$key" /dev/null >/dev/null
         fi
       fi
-    ' _ "/hab" "$completed_before" >/dev/null 2>&1; then break; fi
+    ' _ "/hab" "$completed_before" "$legacy_bucket" >/dev/null 2>&1; then break; fi
     sleep 2
   done
   if ((attempt == 60)); then
-    echo "ERROR: SeaweedFS has not completed initialization/migration. Keep Builder stopped; MinIO data retained. Check the init and migration logs, then retry." >&2
+    echo "ERROR: SeaweedFS is not ready or migration evidence is missing. Keep Builder stopped; MinIO data retained. Check install/migration logs; a previously successful hook needs a new package release." >&2
     return 1
   fi
   if [[ -f "/hab/sup/default/specs/builder-minio.spec" ]]; then

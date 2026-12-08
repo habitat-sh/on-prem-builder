@@ -30,29 +30,31 @@ If you store data on your own external PostgreSQL or S3-compliant storage, then 
 
 ### MinIO to SeaweedFS migration
 
-The SeaweedFS install/init hooks automatically migrate when its bucket is empty
-or a previous migration is incomplete, and the legacy MinIO bucket on disk has
-data. There is no `enabled` setting. Keep `MINIO_BUCKET` unchanged in `bldr.env`;
-existing MinIO credentials remain defaults for the destination credentials.
-The installer stops local API services and MinIO. The hook starts a temporary
-`core/minio` reader on loopback with temporary credentials, copies and verifies
-artifacts using SHA-256, then stops the reader. Source data is retained. Stop
-remote API writers too, and allow space for destination data plus two temporary
-copies of the largest artifact.
+The SeaweedFS install hook reads the legacy bucket from
+`/hab/user/builder-minio/config/user.toml` (or the deprecated service-local
+`user.toml`) and uses `/hab/svc/builder-minio/data`. No migration settings are
+configured in SeaweedFS. A valid completion marker or absent legacy service
+skips migration immediately. Otherwise the bucket directory must exist and
+SeaweedFS must be empty or a previous migration incomplete.
 
-On failure, installation returns nonzero and keeps the local API stopped with
-its original configuration. MinIO data and configuration are retained. Inspect
-`/hab/svc/builder-seaweedfs/logs/install.stdout.log` and
-`/hab/svc/builder-seaweedfs/var/migration/{seaweedfs,minio}.log`, correct the
-problem, and restart/reload SeaweedFS. Init invokes the same recovery code even
-when Habitat skips a previously successful install hook. Concurrent invocations
-wait for the active migration; ordinary errors and TERM clean up temporary
-processes, and the next start resumes the copy. After SIGKILL, inspect the recorded
-`source.pid` and `server.pid` and stop any leftover temporary processes before
-retrying. The hook refuses concurrent access to their data. Kernel locking needs
-no manual lock removal. Keep migration state and the source manifest. A populated
-destination is preserved unless migration is incomplete; an empty destination
-is repopulated from MinIO even after an earlier successful migration.
+The installer stops local API services and MinIO. The hook starts the existing
+`core/minio` binary temporarily on loopback port 19001, copies artifacts, verifies
+SHA-256 hashes, and stops its temporary processes. `core/minio` is not a SeaweedFS
+dependency: it must remain installed from the previous deployment. Migration
+fails explicitly if the binary is missing when copying is needed. Stop remote
+API writers too, and allow space for destination data plus two temporary copies
+of the largest artifact.
+
+Failures keep the local API stopped with its original configuration and retain
+MinIO data. Inspect `/hab/svc/builder-seaweedfs/logs/install.stdout.log` and
+`/hab/svc/builder-seaweedfs/var/migration/{seaweedfs,minio}.log`, fix the problem,
+then retry the failed package installation. Init does not inspect or run
+migration. Habitat skips already-successful install hooks, so a previously
+successful package release needs a new release to trigger migration. The
+installer rejects an empty destination without migration evidence when a legacy
+artifact bucket exists. Retain the completion marker and source manifest.
+Errors and TERM clean up temporary processes; after SIGKILL, stop any leftover
+temporary processes before retrying.
 
 For split deployments, upgrade storage with `--install-seaweedfs` first, then
 update each frontend's `SEAWEEDFS_ENDPOINT`. `--install-minio` remains an alias.
