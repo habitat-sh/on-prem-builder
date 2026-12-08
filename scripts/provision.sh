@@ -289,6 +289,7 @@ stop_storage_service() {
     if [[ -f "/hab/svc/$name/PID" ]]; then pid=$(cat "/hab/svc/$name/PID"); fi
     local origin=$BLDR_ORIGIN
     if [[ "$name" == builder-seaweedfs ]]; then origin=${BLDR_SEAWEEDFS_ORIGIN:-$BLDR_ORIGIN}; fi
+    if [[ "$name" == builder-minio ]]; then origin=${BLDR_MINIO_ORIGIN:-$BLDR_ORIGIN}; fi
     sudo hab svc stop "$origin/$name"
     for ((attempt = 0; attempt < 60; attempt++)); do
       if [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then return; fi
@@ -302,42 +303,15 @@ stop_storage_service() {
 start_artifact_storage() {
   local ident="${BLDR_SEAWEEDFS_ORIGIN:-$BLDR_ORIGIN}/builder-seaweedfs"
   local channel=${BLDR_SEAWEEDFS_CHANNEL:-$BLDR_CHANNEL}
-  local migrate=false config attempt
+  local config attempt package_path completed_before=""
   local state=/hab/svc/builder-seaweedfs/var/migration
   sudo hab pkg install core/jq-static
   stop_storage_service builder-api-proxy
   stop_storage_service builder-api
   stop_storage_service builder-seaweedfs
+  # The SeaweedFS hook owns a temporary core/minio process on the retained data.
+  stop_storage_service builder-minio
 
-  if [[ -d "/hab/svc/builder-minio/data" && ! -f "$state/complete.json" ]]; then
-    migrate=true
-    # Reuse the original MinIO credentials/configuration and data. Uninstalling
-    # the previous Builder release preserves these directories.
-    if [[ ! -f "/hab/user/builder-minio/config/user.toml" ]]; then
-      sudo mkdir -p "/hab/user/builder-minio/config"
-      config=$(mktemp)
-      {
-        printf 'key_id = %s\n' "$(storage_toml_string "$MINIO_ACCESS_KEY")"
-        printf 'secret_key = %s\n' "$(storage_toml_string "$MINIO_SECRET_KEY")"
-        printf 'bucket_name = %s\n' "$(storage_toml_string "$MINIO_BUCKET")"
-      } >"$config"
-      sudo install -o root -g hab -m 0640 "$config" "/hab/user/builder-minio/config/user.toml"
-      rm -f "$config"
-    fi
-    start_minio
-    sudo hab svc start "${BLDR_MINIO_ORIGIN:-$BLDR_ORIGIN}/builder-minio"
-    for ((attempt = 0; attempt < 60; attempt++)); do
-      if curl --fail --silent --max-time 2 "${MINIO_ENDPOINT%/}/minio/health/ready" >/dev/null; then break; fi
-      sleep 2
-    done
-    if ((attempt == 60)); then
-      echo "ERROR: MinIO is unavailable; original data retained. Keep Builder stopped and retry." >&2
-      return 1
-    fi
-  fi
-
-  # Keep a distinct port so MinIO remains available throughout copying and
-  # verification. Existing MINIO_* variables remain the source configuration.
   config=$(mktemp)
   {
     printf 'bind_address = %s\n' "$(storage_toml_string "${SEAWEEDFS_BIND_ADDRESS:-127.0.0.1}")"
@@ -345,39 +319,68 @@ start_artifact_storage() {
     printf 'key_id = %s\n' "$(storage_toml_string "${SEAWEEDFS_ACCESS_KEY:-$MINIO_ACCESS_KEY}")"
     printf 'secret_key = %s\n' "$(storage_toml_string "${SEAWEEDFS_SECRET_KEY:-$MINIO_SECRET_KEY}")"
     printf 'bucket_name = %s\n' "$(storage_toml_string "${SEAWEEDFS_BUCKET_NAME:-$MINIO_BUCKET}")"
-    printf '\n[migration]\nenabled = %s\n' "$migrate"
-    printf 'source_endpoint = %s\n' "$(storage_toml_string "$MINIO_ENDPOINT")"
-    printf 'source_bucket = %s\n' "$(storage_toml_string "$MINIO_BUCKET")"
-    printf 'source_key_id = %s\n' "$(storage_toml_string "$MINIO_ACCESS_KEY")"
-    printf 'source_secret_key = %s\n' "$(storage_toml_string "$MINIO_SECRET_KEY")"
+    printf '\n[migration]\nsource_bucket = %s\n' "$(storage_toml_string "$MINIO_BUCKET")"
   } >"$config"
   sudo mkdir -p "/hab/user/builder-seaweedfs/config"
   sudo install -o root -g hab -m 0640 "$config" "/hab/user/builder-seaweedfs/config/user.toml"
   rm -f "$config"
 
-  # pkg install blocks until the install hook succeeds; svc load is asynchronous.
-  # On failure the API remains stopped, its config unchanged, and MinIO available.
+  if [[ -f "$state/complete.json" ]]; then completed_before=$(sha256sum <"$state/complete.json"); fi
   sudo hab pkg install "$ident" --channel "$channel"
+  package_path=$(sudo hab pkg path "$ident")
+  if [[ ! -f "$package_path/config_install/migrate.sh" ]]; then
+    echo "ERROR: Install a builder-seaweedfs release with automatic migration and init recovery support. MinIO data retained." >&2
+    return 1
+  fi
+  # Init runs the same detector/resumer even if Habitat skipped the install hook.
   sudo hab svc load "$ident" --channel "$channel" --force
   sudo hab svc start "$ident"
   for ((attempt = 0; attempt < 60; attempt++)); do
     if sudo hab pkg exec "$ident" bash -c '
       set -euo pipefail
-      source "$1/svc/builder-seaweedfs/config/hook-helper.sh"
-      load_config
+      state=$1/svc/builder-seaweedfs/var/migration
+      # Wait for the hook rather than polling a PID or imposing the ordinary
+      # startup timeout on a potentially long migration. Open the lock read-only.
+      if [[ -f "$state/migration.lock" ]]; then flock -s 9 9<"$state/migration.lock"; fi
+      # PID is published for the runtime, after init completes. A responsive
+      # temporary migration server alone must never permit API cutover.
+      pid=$(cat "$1/svc/builder-seaweedfs/PID")
+      [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || exit 1
+      [[ ! -f "$state/in-progress.json" && ! -f "$state/failed" ]] || exit 1
+      # Configuration is service-owned; read JSON without executing its scripts.
+      service_config=$1/svc/builder-seaweedfs/config/service.json
+      AWS_ACCESS_KEY_ID=$(jq -er ".key_id | strings | select(length > 0)" "$service_config")
+      AWS_SECRET_ACCESS_KEY=$(jq -er ".secret_key | strings | select(length > 0)" "$service_config")
+      export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+      export AWS_DEFAULT_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true AWS_PAGER=""
+      export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_MAX_ATTEMPTS=1
+      unset AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE AWS_ENDPOINT_URL AWS_ENDPOINT_URL_S3
+      bucket_name=$(jq -er ".bucket_name | strings | select(length > 0)" "$service_config")
+      address=$(jq -er ".bind_address | strings | select(length > 0)" "$service_config")
+      port=$(jq -er ".bind_port | numbers | select(. > 0 and . < 65536 and . == floor)" "$service_config")
+      case "$address" in
+        0.0.0.0) address=127.0.0.1 ;;
+        ::) address="[::1]" ;;
+        *:*) address="[$address]" ;;
+      esac
+      s3api() {
+        aws --endpoint-url "http://$address:$port" --cli-connect-timeout 2 --cli-read-timeout 5 s3api "$@"
+      }
       s3api head-bucket --bucket "$bucket_name" >/dev/null
-      manifest=$1/svc/builder-seaweedfs/var/migration/source-manifest.json
-      # Only probe the original artifact immediately after a migration. On later
-      # upgrades it may have legitimately been deleted from the destination.
-      if [[ "$2" == true && -f "$manifest" ]] && [[ $(jq length "$manifest") != 0 ]]; then
-        key=$(jq -r ".[0].Key" "$manifest")
-        s3api get-object --bucket "$bucket_name" --key "$key" /dev/null >/dev/null
+      # Only read the historical manifest when this upgrade actually copied data.
+      if [[ -f "$state/complete.json" ]] && [[ $(sha256sum <"$state/complete.json") != "$2" ]]; then
+        manifest=$state/source-manifest.json
+        [[ -f "$manifest" ]] || exit 1
+        if [[ $(jq length "$manifest") != 0 ]]; then
+          key=$(jq -r ".[0].Key" "$manifest")
+          s3api get-object --bucket "$bucket_name" --key "$key" /dev/null >/dev/null
+        fi
       fi
-    ' _ "/hab" "$migrate" >/dev/null 2>&1; then break; fi
+    ' _ "/hab" "$completed_before" >/dev/null 2>&1; then break; fi
     sleep 2
   done
   if ((attempt == 60)); then
-    echo "ERROR: SeaweedFS is not ready. Keep Builder stopped; MinIO data retained." >&2
+    echo "ERROR: SeaweedFS has not completed initialization/migration. Keep Builder stopped; MinIO data retained. Check the init and migration logs, then retry." >&2
     return 1
   fi
   if [[ -f "/hab/sup/default/specs/builder-minio.spec" ]]; then

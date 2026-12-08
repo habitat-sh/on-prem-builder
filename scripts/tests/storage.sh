@@ -9,79 +9,110 @@ cat >"$work/run" <<'RUNNER'
 #!/bin/bash
 set -euo pipefail
 storage_root=$STORAGE_TEST_ROOT/hab
+export PATH="$STORAGE_TEST_ROOT/bin:$PATH"
 for function_name in storage_toml_string stop_storage_service start_artifact_storage start_frontend start_api start_api_proxy start_memcached; do
   sed -n "/^$function_name() {/,/^}/p" "$STORAGE_TEST_REPO/scripts/provision.sh"
 done | sed "s|/hab|$storage_root|g" >"$STORAGE_TEST_ROOT/storage-functions"
 source "$STORAGE_TEST_ROOT/storage-functions"
 BLDR_ORIGIN=habitat BLDR_CHANNEL=test
-MINIO_ENDPOINT=http://localhost:9000 MINIO_ACCESS_KEY=source-key MINIO_SECRET_KEY=source-secret MINIO_BUCKET=artifacts
+MINIO_ACCESS_KEY=source-key MINIO_SECRET_KEY=source-secret MINIO_BUCKET=artifacts
+# MINIO_ENDPOINT is deliberately unset: the hook starts its own local MinIO.
+unset MINIO_ENDPOINT
+complete_copy() {
+  mkdir -p "$storage_root/svc/builder-seaweedfs/var/migration"
+  printf '{"objects":1}\n' >"$storage_root/svc/builder-seaweedfs/var/migration/complete.json"
+  if [[ "$STORAGE_TEST_MODE" != missing-manifest ]]; then
+    printf '[{"Key":"original-artifact"}]\n' >"$storage_root/svc/builder-seaweedfs/var/migration/source-manifest.json"
+  fi
+}
 sudo() {
   printf '%s\n' "$*" >>"$STORAGE_TEST_ROOT/commands"
   if [[ "$1" == hab ]]; then
     shift
     if [[ "$1 $2 $3" == 'pkg install habitat/builder-seaweedfs' ]]; then
-      [[ "$STORAGE_TEST_MODE" != migration-failure ]] || return 12
-      if [[ ! -f "$storage_root/svc/builder-seaweedfs/var/migration/complete.json" ]]; then
-        mkdir -p "$storage_root/svc/builder-seaweedfs/var/migration"
-        printf '{}\n' >"$storage_root/svc/builder-seaweedfs/var/migration/complete.json"
-        printf '[{"Key":"original-artifact"}]\n' >"$storage_root/svc/builder-seaweedfs/var/migration/source-manifest.json"
-      fi
+      case "$STORAGE_TEST_MODE" in migration-failure|source-unavailable) return 12 ;; esac
+      case "$STORAGE_TEST_MODE" in
+        skipped-hook|busy-migration|fresh|completed) ;;
+        *) complete_copy ;;
+      esac
+    elif [[ "$1 $2 $3" == 'pkg path habitat/builder-seaweedfs' ]]; then
+      printf '%s\n' "$storage_root/pkgs/seaweedfs"
     elif [[ "$1 $2 $3" == 'pkg exec core/jq-static' ]]; then
-      shift 3
-      "$@"
+      shift 3; "$@"
     elif [[ "$1 $2 $3" == 'pkg exec habitat/builder-seaweedfs' ]]; then
       [[ "$STORAGE_TEST_MODE" != runtime-failure ]] || return 1
-      shift 3
-      "$@"
+      shift 3; "$@"
     elif [[ "$1 $2" == 'svc stop' || "$1 $2" == 'svc start' ]]; then
       name=${3##*/}
       if [[ "$2" == stop ]]; then desired=down; else desired=up; fi
       printf '%s\n' "$desired" >"$STORAGE_TEST_ROOT/desired-$name"
+      if [[ "$2 $name" == 'start builder-seaweedfs' ]]; then
+        printf '%s\n' "$$" >"$storage_root/svc/builder-seaweedfs/PID"
+        if [[ "$STORAGE_TEST_MODE" == skipped-hook ]]; then complete_copy; fi
+        if [[ "$STORAGE_TEST_MODE" == busy-migration ]]; then
+          local fixture_state=$storage_root/svc/builder-seaweedfs/var/migration
+          mkdir -p "$fixture_state"
+          touch "$fixture_state/in-progress.json"
+          (
+            flock 9
+            touch "$fixture_state/locked"
+            command sleep 0.2
+            complete_copy
+            rm -f "$fixture_state/in-progress.json"
+          ) 9>"$fixture_state/migration.lock" &
+          for ((attempt=0; attempt<200; attempt++)); do
+            if [[ -f "$fixture_state/locked" ]]; then break; fi
+            command sleep 0.01
+          done
+          [[ -f "$fixture_state/locked" ]]
+        fi
+      fi
     elif [[ "$1 $2" == 'svc load' ]]; then
       name=${3##*/}
-      # Match Habitat: loading an existing spec preserves its desired state.
-      if [[ ! -f "$STORAGE_TEST_ROOT/desired-$name" ]]; then
-        printf 'up\n' >"$STORAGE_TEST_ROOT/desired-$name"
-      fi
+      if [[ ! -f "$STORAGE_TEST_ROOT/desired-$name" ]]; then printf 'up\n' >"$STORAGE_TEST_ROOT/desired-$name"; fi
     fi
   elif [[ "$1" == install ]]; then
     command install -m 0640 "${@: -2}"
   else "$@"; fi
 }
 sleep() { :; }
-curl() { [[ "$STORAGE_TEST_MODE" != source-unavailable ]]; }
-start_minio() { echo source-started >>"$STORAGE_TEST_ROOT/commands"; }
 init_datastore() { :; }
 start_datastore() { :; }
 set_pg_password() { :; }
 configure() { echo configure >>"$STORAGE_TEST_ROOT/commands"; echo seaweedfs >"$storage_root/user/builder-api/config/user.toml"; }
 generate_bldr_keys() { :; }
 upload_ssl_certificate() { :; }
-# Exercise the real call order, with unrelated datastore/API work stubbed out.
 sed -n '/^start_builder() {/,/^}/p' "$STORAGE_TEST_REPO/scripts/provision.sh" >"$STORAGE_TEST_ROOT/start-builder"
 source "$STORAGE_TEST_ROOT/start-builder"
 start_builder
 RUNNER
 
 setup_case() {
-  rm -rf "$work/hab"
+  rm -rf "${work:?}/hab"
   : >"$work/commands"
   mkdir -p "$work/hab/sup/default/specs" "$work/hab/user/builder-api/config" \
-    "$work/hab/svc/builder-seaweedfs/config"
+    "$work/hab/svc/builder-seaweedfs/config" "$work/hab/pkgs/seaweedfs/config_install" "$work/bin"
+  if [[ "$1" != missing-hook ]]; then touch "$work/hab/pkgs/seaweedfs/config_install/migrate.sh"; fi
   printf 'up\n' >"$work/desired-builder-api"
   printf 'up\n' >"$work/desired-builder-api-proxy"
-  # Run the actual readiness probe against this isolated S3 boundary.
-  cat >"$work/hab/svc/builder-seaweedfs/config/hook-helper.sh" <<'HELPER'
-load_config() { bucket_name=artifacts; }
-s3api() {
-  printf 's3api %s\n' "$1" >>"$STORAGE_TEST_ROOT/commands"
-  case "$1" in
-    head-bucket) return 0 ;;
-    get-object) [[ "$STORAGE_TEST_MODE" != artifact-read-failure && "$STORAGE_TEST_MODE" != completed ]] ;;
-    *) return 1 ;;
-  esac
-}
-HELPER
+  printf 'touch "$STORAGE_TEST_ROOT/untrusted-executed"\nexit 99\n' >"$work/hab/svc/builder-seaweedfs/config/hook-helper.sh"
+  rm -f "$work/untrusted-executed"
+  printf '%s\n' '{"key_id":"probe-key","secret_key":"probe-secret","bucket_name":"artifacts","bind_address":"0.0.0.0","bind_port":9001}' \
+    >"$work/hab/svc/builder-seaweedfs/config/service.json"
+  cat >"$work/bin/aws" <<'AWS'
+#!/bin/bash
+set -euo pipefail
+[[ "$AWS_ACCESS_KEY_ID" == probe-key && "$AWS_SECRET_ACCESS_KEY" == probe-secret ]]
+[[ "$1" == --endpoint-url && "$2" == http://127.0.0.1:9001 ]]
+while [[ "$1" != s3api ]]; do shift; done
+printf 's3api %s\n' "$2" >>"$STORAGE_TEST_ROOT/commands"
+case "$2" in
+  head-bucket) exit 0 ;;
+  get-object) [[ "$STORAGE_TEST_MODE" != artifact-read-failure && "$STORAGE_TEST_MODE" != completed ]] ;;
+  *) exit 1 ;;
+esac
+AWS
+  chmod +x "$work/bin/aws"
   printf 'original-minio-config\n' >"$work/hab/user/builder-api/config/user.toml"
   touch "$work/hab/sup/default/specs/builder-api.spec" "$work/hab/sup/default/specs/builder-api-proxy.spec"
   if [[ "$1" != fresh ]]; then
@@ -98,35 +129,38 @@ HELPER
   export STORAGE_TEST_MODE=$1
 }
 
-for mode in migration-failure source-unavailable runtime-failure artifact-read-failure; do
-  echo "--- Installer failure preserves MinIO and original API config: $mode"
+for mode in migration-failure source-unavailable runtime-failure artifact-read-failure missing-hook missing-manifest; do
+  echo "--- Failure preserves original API config and MinIO data: $mode"
   setup_case "$mode"
   if bash "$work/run" >"$work/output" 2>&1; then cat "$work/output"; exit 1; fi
   grep -q original-minio-config "$work/hab/user/builder-api/config/user.toml"
   grep -q original-minio-storage "$work/hab/svc/builder-minio/data/artifact"
   grep -q original-minio-credentials "$work/hab/user/builder-minio/config/user.toml"
-  if grep -Eq 'configure|frontend|svc unload' "$work/commands"; then cat "$work/commands"; exit 1; fi
+  if grep -Eq '^configure$|svc unload' "$work/commands"; then cat "$work/commands"; exit 1; fi
+  [[ ! -f "$work/untrusted-executed" ]]
 done
 
-for mode in success fresh completed; do
-  echo "--- Installer completes storage before changing API config: $mode"
+for mode in success fresh completed skipped-hook busy-migration; do
+  echo "--- Upgrade stops MinIO and waits for automatic migration/init: $mode"
   setup_case "$mode"
   bash "$work/run" >"$work/output" 2>&1
   grep -q seaweedfs "$work/hab/user/builder-api/config/user.toml"
   [[ $(tail -2 "$work/commands") == $'hab svc start habitat/builder-api\nhab svc start habitat/builder-api-proxy' ]]
-  [[ $(cat "$work/desired-builder-api") == up ]]
-  [[ $(cat "$work/desired-builder-api-proxy") == up ]]
+  [[ $(cat "$work/desired-builder-api") == up && $(cat "$work/desired-builder-api-proxy") == up ]]
+  [[ ! -f "$work/untrusted-executed" ]]
   grep -q '^s3api head-bucket$' "$work/commands"
-  grep -q 'bind_port = 9001' "$work/hab/user/builder-seaweedfs/config/user.toml"
-  if [[ "$mode" == success ]]; then
-    grep -q 'enabled = true' "$work/hab/user/builder-seaweedfs/config/user.toml"
-    grep -q 'svc unload habitat/builder-minio' "$work/commands"
+  if grep -Eq 'svc (load|start) habitat/builder-minio' "$work/commands"; then exit 1; fi
+  if grep -q 'enabled\|source_endpoint\|source_secret_key' "$work/hab/user/builder-seaweedfs/config/user.toml"; then exit 1; fi
+  if [[ "$mode" != fresh ]]; then
+    [[ $(cat "$work/desired-builder-minio") == down ]]
     grep -q original-minio-storage "$work/hab/svc/builder-minio/data/artifact"
-    grep -q '^s3api get-object$' "$work/commands"
-  else
-    grep -q 'enabled = false' "$work/hab/user/builder-seaweedfs/config/user.toml"
-    if grep -q source-started "$work/commands"; then exit 1; fi
-    if grep -q '^s3api get-object$' "$work/commands"; then exit 1; fi
+  fi
+  case "$mode" in
+    success|skipped-hook|busy-migration) grep -q '^s3api get-object$' "$work/commands" ;;
+    *) if grep -q '^s3api get-object$' "$work/commands"; then exit 1; fi ;;
+  esac
+  if [[ "$mode" == busy-migration ]]; then
+    [[ $(grep -c '^hab pkg exec habitat/builder-seaweedfs bash -c' "$work/commands") == 1 ]]
   fi
 done
 
