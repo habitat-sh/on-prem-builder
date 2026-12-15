@@ -9,9 +9,9 @@ title = "Separate Habitat Builder's backend services onto separate nodes"
     weight = 60
 +++
 
-Chef Habitat On-Prem Builder uses MinIO to store Habitat artifact (`.hart`) files and PostgreSQL to store package and user metadata.
+Chef Habitat On-Prem Builder uses SeaweedFS to store Habitat artifact (`.hart`) files and PostgreSQL to store package and user metadata.
 
-You can configure Habitat Builder to run the backend components---MinIO and PostgreSQL---on separate nodes.
+You can configure Habitat Builder to run the backend components---SeaweedFS and PostgreSQL---on separate nodes.
 
 ## Configure node ports
 
@@ -21,12 +21,12 @@ Because Habitat Builder services need to communicate across your network between
 - UDP 9638 - Habitat configuration gossip
 - TCP 9636 - Builder API HTTP
 - TCP 5432 - PostgreSQL
-- TCP 9000 - MinIO
+- TCP 9000 - SeaweedFS
 - TCP 11211 - Memcached
 
-## Deploy MinIO on a separate node
+## Deploy SeaweedFS on a separate node
 
-Habitat Builder is configured using the `bldr.env` file, which contains all the information you need to set up MinIO and PostgreSQL. Follow these steps to configure the `bldr.env` file:
+Habitat Builder is configured using the `bldr.env` file, which contains all the information you need to set up SeaweedFS and PostgreSQL. Follow these steps to configure the `bldr.env` file:
 
 1. If you don't already have it on your node, clone the [habitat-sh/on-prem-builder repository](https://github.com/habitat-sh/on-prem-builder/) or download and extract one of the [on-prem-builder releases](https://github.com/habitat-sh/on-prem-builder/releases).
 
@@ -46,7 +46,7 @@ Habitat Builder is configured using the `bldr.env` file, which contains all the 
 
    1. Set `S3_ENABLED` and `ARTIFACTORY_ENABLED` to `false`.
 
-      You can't use the MinIO server if you're using S3 or Artifactory directly.
+      You can't use the SeaweedFS server if you're using S3 or Artifactory directly.
 
    1. List all frontend and backend nodes running Habitat Builder services using `HAB_BLDR_PEER_ARG` and the `--peer` option using the following format:
 
@@ -56,19 +56,26 @@ Habitat Builder is configured using the `bldr.env` file, which contains all the 
 
       Replace `<HOST>` with a node IP address or hostname.
 
-1. Install MinIO by running the install script:
+1. Install SeaweedFS by running the install script:
 
    ```bash
-   ./install.sh --install-minio
+   ./install.sh --install-seaweedfs
    ```
 
-1. Now that your Minio server is up and running on its own node, connect your frontend Habitat Builder nodes to the MinIO node.
+1. Now that your SeaweedFS server is up and running on its own node, connect your frontend Habitat Builder nodes to the SeaweedFS node.
 
-   On your frontend nodes, set the `MINIO_ENDPOINT` in the `bldr.env` file to the node where the MinIO server is running.
+   On each frontend node, set `SEAWEEDFS_ENDPOINT` in `bldr.env` to the SeaweedFS node's reachable hostname or IP address:
+
+   ```shell
+   export SEAWEEDFS_ENDPOINT=http://<storage-host>:9000
+   ```
+
+   Replace `<storage-host>` with the storage node's hostname or IP address. Don't use `localhost` when storage runs on another node.
+   Set `SEAWEEDFS_BUCKET_NAME`, `SEAWEEDFS_ACCESS_KEY`, and `SEAWEEDFS_SECRET_KEY` to the same values configured on the SeaweedFS node before running `./install.sh --install-frontend`.
 
 ## Deploy PostgreSQL on a separate node
 
-Habitat Builder is configured using the `bldr.env` file, which contains all the information you need to set up MinIO and PostgreSQL. Follow these steps to configure the `bldr.env` file:
+Habitat Builder is configured using the `bldr.env` file, which contains all the information you need to set up SeaweedFS and PostgreSQL. Follow these steps to configure the `bldr.env` file:
 
 1. If you don't already have it on your node, clone the [habitat-sh/on-prem-builder repository](https://github.com/habitat-sh/on-prem-builder/) or download and extract one of the [on-prem-builder releases](https://github.com/habitat-sh/on-prem-builder/releases).
 
@@ -113,7 +120,7 @@ Habitat Builder is configured using the `bldr.env` file, which contains all the 
 
 For details about setting up and scaling the frontend, see [scaling Habitat Builder's frontend documentation](scale_frontend_nodes).
 
-For information about managing resources with MinIO and PostgreSQL:
+For information about managing backend resources:
 
-- [Manage your MinIO artifact store](../manage/minio)
+- [Manage a legacy MinIO artifact store](../manage/minio)
 - [Manage Habitat Builder data stored with PostgreSQL](../manage/postgres)
