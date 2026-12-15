@@ -145,6 +145,22 @@ configure() {
     LOAD_BALANCED="true"
   fi
 
+  # Accept existing MinIO environment files during an upgrade.
+  if [[ "${S3_ENABLED:-false}" == false && "${ARTIFACTORY_ENABLED:-false}" == false ]]; then
+    local storage_var legacy_var legacy_settings=false
+    for storage_var in SEAWEEDFS_ENDPOINT SEAWEEDFS_ACCESS_KEY SEAWEEDFS_SECRET_KEY SEAWEEDFS_BUCKET_NAME; do
+      legacy_var="MINIO_${storage_var#SEAWEEDFS_}"
+      if [[ "$storage_var" == SEAWEEDFS_BUCKET_NAME ]]; then legacy_var=MINIO_BUCKET; fi
+      if [[ -z "${!storage_var:-}" && -n "${!legacy_var:-}" ]]; then
+        printf -v "$storage_var" '%s' "${!legacy_var}"
+        legacy_settings=true
+      fi
+    done
+    if [[ "$legacy_settings" == true ]]; then
+      echo "WARNING: Using legacy MINIO_* settings. Update bldr.env to use SEAWEEDFS_* settings."
+    fi
+  fi
+
   # don't write out the builder-seaweedfs user.toml if using S3 or Artifactory directly
   if [ "${S3_ENABLED:-false}" = "false" ] && [ "${ARTIFACTORY_ENABLED:-false}" = "false" ]; then
     if [ "${FRONTEND_INSTALL:-0}" != 1 ]; then
@@ -284,8 +300,14 @@ start_datastore() {
 }
 
 start_seaweedfs() {
-  sudo hab svc load "${BLDR_SEAWEEDFS_ORIGIN:=$BLDR_ORIGIN}/builder-seaweedfs" --channel "${BLDR_SEAWEEDFS_CHANNEL:=$BLDR_CHANNEL}" --force
-  sudo hab svc start "${BLDR_SEAWEEDFS_ORIGIN}/builder-seaweedfs"
+  local ident="${BLDR_SEAWEEDFS_ORIGIN:=$BLDR_ORIGIN}/builder-seaweedfs"
+  local channel="${BLDR_SEAWEEDFS_CHANNEL:=$BLDR_CHANNEL}"
+  if [[ ! -d /hab/svc/builder-seaweedfs ]]; then
+    # Run the first install hook in the foreground before starting Builder.
+    sudo hab pkg install "$ident" --channel "$channel"
+  fi
+  sudo hab svc load "$ident" --channel "$channel" --force
+  sudo hab svc start "$ident"
 }
 
 start_memcached() {
@@ -334,8 +356,6 @@ start_frontend() {
   start_memcached
   start_api
   start_api_proxy
-  sudo hab svc start "${BLDR_ORIGIN}/builder-api"
-  sudo hab svc start "${BLDR_ORIGIN}/builder-api-proxy"
 }
 
 set_pg_password() {
@@ -464,8 +484,6 @@ Help() {
 
 		  --install-seaweedfs   Provision the SeaweedFS server only.
 
-		  --install-minio       Alias for --install-seaweedfs.
-
 	EOF
 }
 
@@ -520,7 +538,7 @@ else
       export FRONTEND_INSTALL=1
     elif [ "$arg" == "--install-postgresql" ]; then
       export POSTGRESQL_INSTALL=1
-    elif [[ "$arg" == "--install-seaweedfs" || "$arg" == "--install-minio" ]]; then
+    elif [ "$arg" == "--install-seaweedfs" ]; then
       export SEAWEEDFS_INSTALL=1
     else
       echo "ERROR: Invalid argument provided"
