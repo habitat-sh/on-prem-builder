@@ -22,11 +22,11 @@ The uninstall script doesn't remove user data, so you can uninstall and reinstal
 
 If you're upgrading to a Habitat Builder version dated **20260728** or later from an earlier version and you're using MinIO and PostgreSQL to store data, back up your `/hab/svc` directory prior to upgrading.
 
-This release includes major version upgrades of MinIO and PostgreSQL and upgrading to this release triggers an automatic data migration, which can take several minutes to complete.
+This release includes a migration from MinIO to SeaweedFS and a major version upgrade of PostgreSQL and upgrading to this release triggers an automatic data migration, which can take several minutes to complete.
 
 If the upgrade fails, you can restore your backed-up data and roll back to an earlier Habitat Builder version.
 
-If you store data on your own external PostgreSQL or S3-compliant storage, then you don't need to worry about upgrading the MinIO or PostgreSQL packages installed with Habitat Builder.
+If you store data on your own external PostgreSQL or S3-compliant storage, then you don't need to worry about upgrading the MinIO/SeaweedFS or PostgreSQL packages installed with Habitat Builder.
 
 ## Upgrade Chef Habitat On-Prem Builder
 
@@ -50,24 +50,14 @@ To upgrade Chef Habitat On-Prem Builder, follow these steps:
     ./install.sh
     ```
 
-1. Optional: Follow the supervisor logs to monitor the migration progress. Services may be unavailable for a few minutes after `install.sh` completes, particularly when a data migration is triggered when updating `builder-minio` or `builder-datastore`.
+1. When migrating from MinIO to a new SeaweedFS installation, the script runs a migration before starting builder. Migration can take several minutes.
 
-    To follow the logs, run the following command:
+1. Optional: Follow the supervisor logs to monitor the Builder services, including a PostgreSQL migration when updating `builder-datastore`. Services may remain unavailable for a few minutes after `install.sh` completes.
+
+    To follow the logs, run:
 
     ```shell
     journalctl -fu hab-sup
-    ```
-
-    While the migration runs, it is common to see a large number of entries similar to:
-
-    ```shell
-    Aug 14 15:11:58 ip-172-31-38-141 hab[121787]: [3.4K blob data]
-    ```
-
-    The migration is typically finished once you see a final entry like:
-
-    ```shell
-    Aug 14 15:12:14 ip-172-31-38-141 hab[121787]: builder-minio.default hook[post-run]:(HK): Minio bucket is up to date.
     ```
 
 ## Roll back an upgrade

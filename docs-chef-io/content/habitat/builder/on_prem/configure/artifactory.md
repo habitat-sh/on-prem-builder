@@ -9,7 +9,7 @@ title = "Use Artifactory as a Habitat package artifact store"
     weight = 30
 +++
 
-You can use an existing Artifactory instance as your object store instead of MinIO.
+You can use an existing Artifactory instance as your object store instead of SeaweedFS.
 This feature is available as an early preview for testing.
 
 ## Configure Habitat Builder to use Artifactory as an object store

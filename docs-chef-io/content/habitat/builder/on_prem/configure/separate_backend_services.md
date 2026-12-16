@@ -122,5 +122,5 @@ For details about setting up and scaling the frontend, see [scaling Habitat Buil
 
 For information about managing backend resources:
 
-- [Manage a legacy MinIO artifact store](../manage/minio)
+- [Manage a SeaweedFS artifact store](../manage/seaweedfs)
 - [Manage Habitat Builder data stored with PostgreSQL](../manage/postgres)
