@@ -20,7 +20,7 @@ The uninstall script doesn't remove user data, so you can uninstall and reinstal
 
 ## Before you begin
 
-If you're upgrading to a Habitat Builder version dated **20260728** or later from an earlier version and you're using MinIO and PostgreSQL to store data, back up your `/hab/svc` directory prior to upgrading.
+If you're upgrading to a Habitat Builder version dated **20260728** or later from an earlier version and you're using the bundled MinIO or PostgreSQL services, back up your `/hab/svc` directory and your `bldr.env` file prior to upgrading. Stop Builder and its storage services before backing up their data so that the PostgreSQL metadata and MinIO artifacts are consistent.
 
 This release includes a migration from MinIO to SeaweedFS and a major version upgrade of PostgreSQL and upgrading to this release triggers an automatic data migration, which can take several minutes to complete.
 
@@ -62,7 +62,18 @@ To upgrade Chef Habitat On-Prem Builder, follow these steps:
 
 ## Roll back an upgrade
 
-If an upgrade to a version dated **20260728** or later fails, and you backed up your `/hab/svc` directory beforehand, you can roll back to the latest on-prem version prior to **20260728**:
+Choose the procedure that matches your situation:
+
+- To return to the pre-**20260728** Builder release, roll back Builder and its data to `on-prem-stable`.
+- To keep the newer Builder release on `on-prem-base` but return artifact storage to MinIO, roll back only the storage migration.
+
+Both procedures require a consistent set of PostgreSQL metadata and MinIO artifacts.
+The migration retains the original MinIO data, but it doesn't copy subsequent SeaweedFS changes back to MinIO. Returning to an earlier backup discards changes made since that backup. If Builder accepted writes after the migration, reconcile those changes or restore matching metadata and artifacts from a consistent backup before bringing Builder back online.
+
+### Roll back Builder to on-prem-stable
+
+Use this procedure to return to the pre-**20260728** Builder release after upgrading from it.
+You need the pre-upgrade `/hab/svc` and `bldr.env` backups. The current installer provisions SeaweedFS even when `BLDR_CHANNEL` is set to `on-prem-stable`.
 
 1. Uninstall all Habitat Builder services by running the [uninstall script](https://github.com/habitat-sh/on-prem-builder/blob/main/uninstall.sh):
 
@@ -70,11 +81,27 @@ If an upgrade to a version dated **20260728** or later fails, and you backed up 
     sudo ./uninstall.sh
     ```
 
-1. Restore your backed up `/hab/svc` directory.
+1. Clone the `on-prem-stable` tag, which contains the installer that provisions MinIO:
 
-1. In your `bldr.env` file, set `BLDR_CHANNEL` to `on-prem-stable`.
+    ```shell
+    git clone --branch on-prem-stable --single-branch https://github.com/habitat-sh/on-prem-builder.git on-prem-stable
+    cd on-prem-stable
+    ```
 
-1. Reinstall the services by running the [`install.sh` script](https://github.com/habitat-sh/on-prem-builder/blob/main/install.sh):
+1. Replace `/hab/svc` with the backed-up directory, preserving ownership and permissions. This restores both the earlier PostgreSQL data and MinIO artifacts.
+
+1. Copy your backed-up `bldr.env` into the `on-prem-stable` directory:
+
+    ```shell
+    cp /path/to/backup/bldr.env ./bldr.env
+    chmod 600 ./bldr.env
+    ```
+
+    Replace `/path/to/backup/bldr.env` with the path to your backup.
+
+1. In `bldr.env`, set `BLDR_CHANNEL` to `on-prem-stable`.
+
+1. Reinstall the services using the restored `bldr.env`:
 
     ```shell
     ./install.sh
@@ -91,3 +118,41 @@ If an upgrade to a version dated **20260728** or later fails, and you backed up 
     ```shell
     sudo systemctl restart hab-sup
     ```
+
+### Roll back SeaweedFS to MinIO
+
+Use this procedure to keep the newer Builder services on `on-prem-base` while returning to the original bundled MinIO artifact store.
+This procedure doesn't downgrade PostgreSQL or require the pre-upgrade PostgreSQL backup.
+If PostgreSQL metadata changed after the migration, preserve consistency with the MinIO artifacts as described above; don't restore an older PostgreSQL data directory into a newer PostgreSQL version.
+The steps assume the newer Builder services were installed and loaded before the rollback.
+
+1. Stop the Builder API wherever it's running to prevent artifact writes:
+
+    ```shell
+    sudo hab svc stop habitat/builder-api
+    ```
+
+1. On the storage node, unload SeaweedFS:
+
+    ```shell
+    sudo hab svc unload habitat/builder-seaweedfs
+    ```
+
+1. On the storage node, use the original `/hab/svc/builder-minio/data` and `/hab/user/builder-minio/config/user.toml`. The migration would not have deleted either of these. So the original data and configuration should still be in place. If the original configuration used `/hab/svc/builder-minio/user.toml`, restore it to `/hab/user/builder-minio/config/user.toml`. Keep SeaweedFS data until you've verified the rollback.
+
+1. Start the legacy MinIO service.
+   The MinIO package must still be available in the pre-migration channel:
+
+    ```shell
+    sudo hab svc load habitat/builder-minio --channel on-prem-base
+    ```
+
+1. On each frontend node, ensure the `[s3]` settings in `/hab/user/builder-api/config/user.toml` point to the MinIO endpoint and use its original bucket and credentials. The newer API's `seaweedfs` backend supports S3-compatible endpoints, including MinIO. Keep `BLDR_CHANNEL=on-prem-base` in `bldr.env`.
+
+1. Verify MinIO is running and accessible from each frontend, then restart the Builder API:
+
+    ```shell
+    sudo hab svc start habitat/builder-api
+    ```
+
+1. Verify that existing artifacts can be downloaded and that a new artifact can be uploaded. Don't rerun the current `install.sh` unchanged: it provisions SeaweedFS again and overwrites the API storage configuration.
