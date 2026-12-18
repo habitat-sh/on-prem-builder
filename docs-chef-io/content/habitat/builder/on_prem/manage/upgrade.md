@@ -60,6 +60,84 @@ To upgrade Chef Habitat On-Prem Builder, follow these steps:
     journalctl -fu hab-sup
     ```
 
+## Recover a failed MinIO migration
+
+Keep the Builder API and proxy stopped on every frontend until migration succeeds.
+For a single-node installation, run all commands on the same host. For separate-backend deployments, run the commands on the frontend or storage host as indicated.
+
+To recover a failed migration, follow these steps:
+
+1. On each frontend, stop the loaded services if they are running:
+
+    ```shell
+    sudo hab svc stop habitat/builder-api-proxy
+    sudo hab svc stop habitat/builder-api
+    ```
+
+1. On the storage host, inspect the install-hook output and migration logs:
+
+    ```shell
+    sudo journalctl -u hab-sup --since "30 minutes ago" --no-pager
+    sudo ls -la /hab/svc/builder-seaweedfs/var/migration
+    sudo tail -n 80 /hab/svc/builder-seaweedfs/var/migration/minio.log
+    sudo tail -n 80 /hab/svc/builder-seaweedfs/var/migration/seaweedfs.log
+    ```
+
+    The `failed` marker records a migration failure, and `in-progress.json` identifies an unfinished migration.
+    Successful migration writes `complete.json` and `source-manifest.json`, then removes the failure and in-progress markers.
+    Some errors occur before all these files are created; inspect the original installer output too.
+    A successful service load or installer return alone doesn't establish that an asynchronously retried install hook has finished.
+
+1. Fix the reported cause before retrying.
+
+    Retain the original `/hab/svc/builder-minio/data`, its user configuration (normally `/hab/user/builder-minio/config/user.toml`), and the installed `core/minio` package.
+    The hook needs an executable at `/hab/pkgs/core/minio/<version>/<release>/bin/minio`.
+    It starts a temporary MinIO reader on loopback port 19001 and stops it afterward; the legacy MinIO service must remain stopped.
+    Resolve any unrelated process occupying that port.
+    Preserve SeaweedFS data and migration markers so the hook can resume the same migration.
+    Don't change the source bucket or destination configuration during recovery.
+
+1. On the storage host, stop SeaweedFS if it is running, then retry the failed package installation.
+    Replace `VERSION/RELEASE` with the full package version and release shown in the failed installation output:
+
+    ```shell
+    sudo hab svc stop habitat/builder-seaweedfs
+    sudo hab pkg install habitat/builder-seaweedfs/VERSION/RELEASE
+    ```
+
+    The explicit package installation runs the failed install hook in the foreground and waits for its result.
+    If it fails again, leave the frontend stopped, inspect the new error, and retry after correcting it.
+    Don't delete package-hook status files or migration markers to bypass a failure.
+
+1. After the retry succeeds, confirm the completion marker on the storage host:
+
+    ```shell
+    sudo jq . /hab/svc/builder-seaweedfs/var/migration/complete.json
+    sudo jq length /hab/svc/builder-seaweedfs/var/migration/source-manifest.json
+    ```
+
+    These markers are expected when legacy artifacts required migration; a fresh installation without legacy data doesn't need them.
+
+1. On the storage host, start the loaded SeaweedFS service:
+
+    ```shell
+    sudo hab svc start habitat/builder-seaweedfs
+    ```
+
+1. After storage is ready, start the loaded API and proxy on each frontend:
+
+    ```shell
+    sudo hab svc start habitat/builder-api
+    sudo hab svc start habitat/builder-api-proxy
+    ```
+
+    If installation stopped before a service was loaded, finish the normal installer for that host's role after the package retry succeeds.
+
+1. Confirm the API is healthy, download existing artifacts, and upload and download a new artifact before allowing normal traffic.
+
+Keep the original MinIO data for recovery; migration doesn't copy later SeaweedFS writes back to it.
+Use the rollback procedures below if you need to return to MinIO instead of resuming migration.
+
 ## Roll back an upgrade
 
 Choose the procedure that matches your situation:
