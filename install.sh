@@ -92,8 +92,8 @@ if [[ "$response" =~ ^([yY][eE][sS]|[yY])+$ ]]; then
   pushd scripts >/dev/null || exit
   export HAB_LICENSE=accept
   check_envfile
-  sudo ./install-hab.sh
-  sudo ./hab-sup.service.sh
-  sudo ./provision.sh "$@"
+  sudo ./install-hab.sh || exit $?
+  sudo ./hab-sup.service.sh || exit $?
+  sudo ./provision.sh "$@" || exit $?
   popd >/dev/null || exit
 fi

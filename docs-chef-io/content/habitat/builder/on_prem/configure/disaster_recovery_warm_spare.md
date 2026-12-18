@@ -60,11 +60,11 @@ The Builder database is typically small, usually only tens of megabytes.
 
 Habitat artifacts are stored in one of two locations:
 
-- MinIO
+- SeaweedFS
 - S3 bucket
 
-If your backend uses MinIO for artifact storage, make sure it is backed by highly available storage.
-Back up MinIO data as described in the [Habitat Builder MinIO documentation](../manage/minio).
+If your backend uses SeaweedFS for artifact storage, make sure it is backed by highly available storage.
+Back up SeaweedFS data as described in the [Habitat Builder SeaweedFS documentation](../manage/seaweedfs).
 If you use a warm spare in the same availability zone or data center and the filesystem is network-attached, you can attach it to the warm spare.
 However, only one Builder cluster should accept live traffic when sharing the same filesystem.
 For disaster recovery, replicate the filesystem to the alternate availability zone or data center.
@@ -73,4 +73,4 @@ If artifacts are stored in an S3 bucket, you can use the same bucket for a warm 
 For disaster recovery, replicate the S3 bucket to the alternate availability zone or data center.
 AWS S3 provides built-in replication for this purpose.
 
-If you don't re-attach the MinIO filesystem to the warm spare, periodically restore backups into the disaster recovery or warm spare environment using a scheduled automated process, such as a cron job.
+If you don't re-attach the SeaweedFS filesystem to the warm spare, periodically restore backups into the disaster recovery or warm spare environment using a scheduled automated process, such as a cron job.

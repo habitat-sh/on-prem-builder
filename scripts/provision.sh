@@ -145,27 +145,44 @@ configure() {
     LOAD_BALANCED="true"
   fi
 
-  # don't write out the builder-minio user.toml if using S3 or Artifactory directly
+  # Accept existing MinIO environment files during an upgrade.
+  if [[ "${S3_ENABLED:-false}" == false && "${ARTIFACTORY_ENABLED:-false}" == false ]]; then
+    local storage_var legacy_var legacy_settings=false
+    for storage_var in SEAWEEDFS_ENDPOINT SEAWEEDFS_ACCESS_KEY SEAWEEDFS_SECRET_KEY SEAWEEDFS_BUCKET_NAME; do
+      legacy_var="MINIO_${storage_var#SEAWEEDFS_}"
+      if [[ "$storage_var" == SEAWEEDFS_BUCKET_NAME ]]; then legacy_var=MINIO_BUCKET; fi
+      if [[ -z "${!storage_var:-}" && -n "${!legacy_var:-}" ]]; then
+        printf -v "$storage_var" '%s' "${!legacy_var}"
+        legacy_settings=true
+      fi
+    done
+    if [[ "$legacy_settings" == true ]]; then
+      echo "WARNING: Using legacy MINIO_* settings. Update bldr.env to use SEAWEEDFS_* settings."
+    fi
+  fi
+
+  # don't write out the builder-seaweedfs user.toml if using S3 or Artifactory directly
   if [ "${S3_ENABLED:-false}" = "false" ] && [ "${ARTIFACTORY_ENABLED:-false}" = "false" ]; then
     if [ "${FRONTEND_INSTALL:-0}" != 1 ]; then
-      user_toml_warn builder-minio
-      mkdir -p /hab/user/builder-minio/config
-      cat <<-EOT >/hab/user/builder-minio/config/user.toml
-				key_id = "$MINIO_ACCESS_KEY"
-				secret_key = "$MINIO_SECRET_KEY"
-				bucket_name = "$MINIO_BUCKET"
+      user_toml_warn builder-seaweedfs
+      mkdir -p /hab/user/builder-seaweedfs/config
+      cat <<-EOT >/hab/user/builder-seaweedfs/config/user.toml
+				key_id = "$SEAWEEDFS_ACCESS_KEY"
+				secret_key = "$SEAWEEDFS_SECRET_KEY"
+				bucket_name = "$SEAWEEDFS_BUCKET_NAME"
+				bind_address = "0.0.0.0"
 			EOT
     fi
   fi
 
   mkdir -p /hab/user/builder-api/config
-  export S3_BACKEND="minio"
+  export S3_BACKEND="seaweedfs"
   if [ "${S3_ENABLED:-false}" = "true" ]; then
     S3_BACKEND="aws"
-    MINIO_ENDPOINT=$S3_REGION
-    MINIO_ACCESS_KEY=$S3_ACCESS_KEY
-    MINIO_SECRET_KEY=$S3_SECRET_KEY
-    MINIO_BUCKET=$S3_BUCKET
+    SEAWEEDFS_ENDPOINT=$S3_REGION
+    SEAWEEDFS_ACCESS_KEY=$S3_ACCESS_KEY
+    SEAWEEDFS_SECRET_KEY=$S3_SECRET_KEY
+    SEAWEEDFS_BUCKET_NAME=$S3_BUCKET
   fi
   if [ "${ARTIFACTORY_ENABLED:-false}" = "true" ]; then
     FEATURES_ENABLED="ARTIFACTORY"
@@ -202,10 +219,10 @@ configure() {
 
 		[s3]
 		backend = "$S3_BACKEND"
-		key_id = "$MINIO_ACCESS_KEY"
-		secret_key = "$MINIO_SECRET_KEY"
-		endpoint = "$MINIO_ENDPOINT"
-		bucket_name = "$MINIO_BUCKET"
+		key_id = "$SEAWEEDFS_ACCESS_KEY"
+		secret_key = "$SEAWEEDFS_SECRET_KEY"
+		endpoint = "$SEAWEEDFS_ENDPOINT"
+		bucket_name = "$SEAWEEDFS_BUCKET_NAME"
 
 		[artifactory]
 		api_url = "$ARTIFACTORY_API_URL"
@@ -282,8 +299,15 @@ start_datastore() {
   sudo hab svc load "${BLDR_DATASTORE_ORIGIN:=$BLDR_ORIGIN}/builder-datastore" --channel "${BLDR_DATASTORE_CHANNEL:=$BLDR_CHANNEL}" --force
 }
 
-start_minio() {
-  sudo hab svc load "${BLDR_MINIO_ORIGIN:=$BLDR_ORIGIN}/builder-minio" --channel "${BLDR_MINIO_CHANNEL:=$BLDR_CHANNEL}" --force
+start_seaweedfs() {
+  local ident="${BLDR_SEAWEEDFS_ORIGIN:=$BLDR_ORIGIN}/builder-seaweedfs"
+  local channel="${BLDR_SEAWEEDFS_CHANNEL:=$BLDR_CHANNEL}"
+  if [[ ! -d /hab/svc/builder-seaweedfs ]]; then
+    # Run the first install hook in the foreground before starting Builder.
+    sudo hab pkg install "$ident" --channel "$channel"
+  fi
+  sudo hab svc load "$ident" --channel "$channel" --force
+  sudo hab svc start "$ident"
 }
 
 start_memcached() {
@@ -357,7 +381,7 @@ start_builder() {
   fi
   configure
   if [ "${ARTIFACTORY_ENABLED:-false}" = "false" ] && [ "${S3_ENABLED:-false}" = "false" ]; then
-    start_minio
+    start_seaweedfs
   fi
   start_frontend
   sleep 2
@@ -423,10 +447,10 @@ install_postgresql() {
   sleep 4
 }
 
-install_minio() {
+install_seaweedfs() {
   #Check if using S3 or Artifactory directly
   if [ "${S3_ENABLED:-false}" = "true" ] || [ "${ARTIFACTORY_ENABLED:-false}" = "true" ]; then
-    echo "ERROR: --install-minio can not be used if you are using S3 or Artifactory directly."
+    echo "ERROR: --install-seaweedfs can not be used if you are using S3 or Artifactory directly."
     echo "Set S3_ENABLED=false and ARTIFACTORY_ENABLED=false to fix this error."
     echo
     return
@@ -434,7 +458,7 @@ install_minio() {
 
   start_init
   configure
-  start_minio
+  start_seaweedfs
   sleep 4
 }
 
@@ -458,7 +482,7 @@ Help() {
 
 		  --install-postgresql  Provision the datastore only.
 
-		  --install-minio       Provision the minio server only.
+		  --install-seaweedfs   Provision the SeaweedFS server only.
 
 	EOF
 }
@@ -478,8 +502,8 @@ create_users() {
 
 install_options() {
   if [ "${FRONTEND_INSTALL:-0}" = 1 ]; then
-    if [[ "${POSTGRESQL_INSTALL:-0}" = 1 || "${MINIO_INSTALL:-0}" = 1 ]]; then
-      echo "ERROR: --install-frontend can not not be used along with -install-postgresql or --install-minio "
+    if [[ "${POSTGRESQL_INSTALL:-0}" = 1 || "${SEAWEEDFS_INSTALL:-0}" = 1 ]]; then
+      echo "ERROR: --install-frontend can not not be used along with -install-postgresql or --install-seaweedfs "
       echo
       exit 1
     else
@@ -489,8 +513,8 @@ install_options() {
     if [ "${POSTGRESQL_INSTALL:-0}" = 1 ]; then
       install_postgresql
     fi
-    if [ "${MINIO_INSTALL:-0}" = 1 ]; then
-      install_minio
+    if [ "${SEAWEEDFS_INSTALL:-0}" = 1 ]; then
+      install_seaweedfs
     fi
   fi
 }
@@ -514,8 +538,8 @@ else
       export FRONTEND_INSTALL=1
     elif [ "$arg" == "--install-postgresql" ]; then
       export POSTGRESQL_INSTALL=1
-    elif [ "$arg" == "--install-minio" ]; then
-      export MINIO_INSTALL=1
+    elif [ "$arg" == "--install-seaweedfs" ]; then
+      export SEAWEEDFS_INSTALL=1
     else
       echo "ERROR: Invalid argument provided"
       echo "Use -h or --help to view the available options."

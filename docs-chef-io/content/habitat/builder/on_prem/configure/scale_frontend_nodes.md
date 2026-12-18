@@ -51,7 +51,7 @@ Because Habitat Builder services need to communicate across your network between
 - UDP 9638 - Habitat configuration gossip
 - TCP 9636 - Builder API HTTP
 - TCP 5432 - PostgreSQL
-- TCP 9000 - MinIO
+- TCP 9000 - SeaweedFS
 - TCP 11211 - Memcached
 
 ## Create a Builder config file
@@ -72,7 +72,9 @@ The `bldr.env` file for your single On-Prem Builder node contains most of the in
 
    - If your Habitat On-Prem Builder cluster uses cloud services and you run multiple frontend instances, set `OAUTH_REDIRECT_URL` to your load balancer.
 
-   - If you don't use cloud services, update the values of `POSTGRES_HOST` and `MINIO_ENDPOINT`.
+   - If you use the Builder PostgreSQL datastore, set `POSTGRES_HOST` to its reachable hostname or IP address.
+
+   - If you use SeaweedFS for artifact storage, set `SEAWEEDFS_ENDPOINT` to `http://<storage-host>:9000`, replacing `<storage-host>` with the storage node's reachable hostname or IP address. Don't use `localhost` when storage runs on another node. Set `SEAWEEDFS_BUCKET_NAME`, `SEAWEEDFS_ACCESS_KEY`, and `SEAWEEDFS_SECRET_KEY` to match the storage node.
 
    - Add all frontend and backend nodes hosting builder services to `HAB_BLDR_PEER_ARG` in the following format:
 
