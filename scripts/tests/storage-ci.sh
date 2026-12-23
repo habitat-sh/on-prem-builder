@@ -181,12 +181,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# systemd doesn't inherit this shell's environment. Apply the same progress
-# setting to Supervisor-driven downloads, including the legacy baseline.
+# systemd doesn't inherit this shell's environment. Hooks that invoke hab
+# also need license acceptance, including on the clean legacy baseline.
 install -d /etc/systemd/system/hab-sup.service.d
 cat > /etc/systemd/system/hab-sup.service.d/storage-ci.conf <<'SUPERVISOR_ENV'
 [Service]
 Environment="HAB_NONINTERACTIVE=true"
+Environment="HAB_LICENSE=accept"
 SUPERVISOR_ENV
 systemctl daemon-reload
 
