@@ -1,0 +1,59 @@
+name: Fresh installation storage test
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/storage-e2e.yml'
+      - 'install.sh'
+      - 'bldr.env.sample'
+      - 'scripts/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/storage-e2e.yml'
+      - 'install.sh'
+      - 'bldr.env.sample'
+      - 'scripts/**'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Builder package channel containing token provisioning support
+        default: unstable
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fresh-install:
+    # Fork pull requests cannot access the package-registry secret.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install test prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl jq
+
+      - name: Configure disposable Builder installation
+        env:
+          HAB_AUTH_TOKEN: ${{ secrets.HAB_AUTH_TOKEN }}
+          BLDR_CHANNEL: ${{ inputs.channel || 'unstable' }}
+        run: |
+          set -euo pipefail
+          : "${HAB_AUTH_TOKEN:?Configure the HAB_AUTH_TOKEN repository secret for public Builder downloads}"
+          umask 077
+          cp bldr.env.sample bldr.env
+          printf '\nexport HAB_AUTH_TOKEN=%q\nexport BLDR_CHANNEL=%q\n' \
+            "$HAB_AUTH_TOKEN" "$BLDR_CHANNEL" >> bldr.env
+
+      - name: Install Builder and verify artifact upload and download
+        run: sudo --preserve-env=GITHUB_ACTIONS bash scripts/tests/storage-ci.sh
+
+      - name: Remove installation credentials
+        if: always()
+        run: sudo rm -f bldr.env

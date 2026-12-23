@@ -203,3 +203,24 @@ phase validates migration and artifacts after the frontend has been installed.
 The `verify` phase rechecks stored artifacts and backend service state without
 installing or uninstalling anything. It can be run after restarting services to
 check persistence. Use `verify-frontend` for frontend-only checks on a split setup.
+
+## GitHub Actions fresh-install test
+
+The `Fresh installation storage test` workflow runs on relevant same-repository
+pull requests, pushes to `main`, and manual dispatch. Fork pull requests are
+skipped because the package registry requires a secret. Configure the repository
+secret `HAB_AUTH_TOKEN` with a public Builder token authorized to download the
+required packages. This is separate from the local test token.
+
+The workflow uses a clean Ubuntu 24.04 runner and the `unstable` Builder channel
+by default; manual runs can select another channel containing updated packages.
+It runs the real installer, enables the API's `[provision]` account setup on the
+disposable installation, and reads the generated token without OAuth. The API
+package must render `[provision]` in its configuration. It builds a signed fixture,
+checks all five services, and runs `verify-fresh` to upload/download the artifact
+and compare SHA-256. No origin signing-key secret is required.
+
+`scripts/tests/storage-ci.sh` is the root-only entry point for this disposable-host
+test. It creates local configuration and services; don't run it on an existing
+Builder deployment. Upgrade, failure/recovery, and separate-backend scenarios
+remain manual tests.
