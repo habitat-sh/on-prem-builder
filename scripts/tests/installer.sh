@@ -241,4 +241,28 @@ echo '--- CI rejects a failed or timed-out token bootstrap'
   wait_for_token >"$work/output" 2>&1
   [[ ! -s "$work/output" ]]
 )
+echo '--- CI failure trap prints diagnostics and preserves the original exit status'
+(
+  for name in stop_bootstrap cleanup; do
+    sed -n "/^$name() {/,/^}/p" "$repo/scripts/tests/storage-ci.sh"
+  done >"$work/ci-cleanup-functions"
+  cat >"$work/ci-cleanup" <<'CI_CLEANUP'
+#!/bin/bash
+set -euo pipefail
+source "$1"
+bootstrap_pid="" fixture="" bootstrap_dir=""
+scenario=upgrade token_file="$2/missing-token" STATE_DIR=$2
+GITHUB_ACTIONS=false
+hab() { echo 'service status printed'; }
+journalctl() { echo 'Supervisor logs printed'; return 3; }
+trap cleanup EXIT
+exit 17
+CI_CLEANUP
+  status=0
+  bash "$work/ci-cleanup" "$work/ci-cleanup-functions" "$work" >"$work/output" 2>&1 || status=$?
+  [[ "$status" == 17 ]]
+  grep -q 'Failure diagnostics: upgrade' "$work/output"
+  grep -q 'service status printed' "$work/output"
+  grep -q 'Supervisor logs printed' "$work/output"
+)
 echo 'Installer and live-runner regression tests passed.'

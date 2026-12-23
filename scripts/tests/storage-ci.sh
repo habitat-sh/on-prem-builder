@@ -24,7 +24,7 @@ wait_services() {
 
 stop_bootstrap() {
   local attempt
-  if [[ -z "$bootstrap_pid" ]]; then return; fi
+  if [[ -z "$bootstrap_pid" ]]; then return 0; fi
   kill "$bootstrap_pid" 2>/dev/null || true
   for ((attempt=0; attempt<30; attempt++)); do
     if ! kill -0 "$bootstrap_pid" 2>/dev/null; then break; fi
@@ -153,6 +153,9 @@ fixture="" bootstrap_dir="" bootstrap_pid="" built_artifact=""
 token_file=/hab/svc/builder-api/var/ci-token/HAB_AUTH_TOKEN
 cleanup() {
   local status=$?
+  trap - EXIT
+  # Diagnostics and cleanup must not stop at the first error under errexit.
+  set +e
   stop_bootstrap
   if ((status != 0)); then
     # Mask an early bootstrap token before printing diagnostics, even if the
