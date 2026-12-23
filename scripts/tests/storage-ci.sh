@@ -166,6 +166,10 @@ cleanup() {
     echo "Failure diagnostics: $scenario"
     if command -v hab >/dev/null 2>&1; then hab svc status || true; fi
     journalctl -u hab-sup --since "10 minutes ago" --no-pager -n 150 || true
+    # Restart loops can push the original initdb error out of the recent tail.
+    echo 'Datastore install-hook logs:'
+    journalctl -u hab-sup --no-pager -o cat \
+      | awk '/builder-datastore.*hook\[install\]/' || true
     if [[ -f "$STATE_DIR/token-bootstrap.log" ]]; then
       echo 'Legacy API token bootstrap log:'
       tail -n 80 "$STATE_DIR/token-bootstrap.log" || true
