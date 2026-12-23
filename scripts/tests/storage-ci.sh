@@ -12,6 +12,7 @@ cd "$repo"
 # shellcheck disable=SC1091
 source ./bldr.env
 export HAB_LICENSE=accept
+export HAB_NONINTERACTIVE=true
 export HAB_ORIGIN=storage-validation
 export TEST_LAYOUT=single-node
 export STATE_DIR="${RUNNER_TEMP:-/tmp}/on-prem-storage-ci"
