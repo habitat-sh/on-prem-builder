@@ -161,6 +161,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# systemd doesn't inherit this shell's environment. Apply the same progress
+# setting to Supervisor-driven downloads, including the legacy baseline.
+install -d /etc/systemd/system/hab-sup.service.d
+cat > /etc/systemd/system/hab-sup.service.d/storage-ci.conf <<'SUPERVISOR_ENV'
+[Service]
+Environment="HAB_NONINTERACTIVE=true"
+SUPERVISOR_ENV
+systemctl daemon-reload
+
 if [[ "$scenario" == fresh ]]; then
   HAB_BLDR_URL=http://localhost bash scripts/tests/storage-e2e.sh install-fresh
   provision_account fresh
