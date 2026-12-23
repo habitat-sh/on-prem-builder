@@ -25,56 +25,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Diagnose registry authentication without logging credentials or response bodies.
-echo 'Registry authentication diagnostics (before installation):'
-if [[ -n "${HAB_AUTH_TOKEN:-}" ]]; then
-  echo 'Public Builder token: present'
-else
-  echo 'Public Builder token: missing or empty'
-fi
-if bash -c '[[ -n "${HAB_AUTH_TOKEN:-}" ]]'; then
-  echo 'Public Builder token inherited by child processes: yes'
-else
-  echo 'Public Builder token inherited by child processes: no'
-fi
-if [[ "${HAB_AUTH_TOKEN:-}" == *[[:space:]]* ]]; then
-  echo 'Public Builder token contains whitespace: yes (check the repository secret)'
-else
-  echo 'Public Builder token contains whitespace: no'
-fi
-# Match the worker/installer transition: the test URL is local, but install.sh
-# reloads bldr.env for public package downloads.
-HAB_BLDR_URL=http://localhost bash -c '
-  source ./bldr.env
-  if [[ "${HAB_BLDR_URL%/}" == https://bldr.habitat.sh ]]; then
-    echo "Installer registry after sourcing bldr.env: public Builder"
-  else
-    echo "Installer registry after sourcing bldr.env: custom endpoint"
-  fi
-  if [[ -n "${HAB_AUTH_TOKEN:-}" ]]; then
-    echo "Installer token after sourcing bldr.env: present"
-  else
-    echo "Installer token after sourcing bldr.env: missing or empty"
-  fi
-'
-for proxy in HTTP_PROXY HTTPS_PROXY http_proxy https_proxy; do
-  if [[ -n "${!proxy:-}" ]]; then echo "$proxy: configured"; fi
-done
-# Probe the same metadata endpoint as the default stable CLI bootstrap. Restrict
-# this diagnostic to public Builder so credentials aren't sent to another host.
-if [[ "${HAB_BLDR_URL%/}" == https://bldr.habitat.sh && -n "${HAB_AUTH_TOKEN:-}" ]]; then
-  (
-    header=$(mktemp)
-    trap 'rm -f "$header"' EXIT
-    printf 'Authorization: Bearer %s\n' "$HAB_AUTH_TOKEN" >"$header"
-    curl_status=0
-    http_status=$(curl --silent --show-error --connect-timeout 10 --max-time 30 \
-      --header "@$header" --output /dev/null --write-out '%{http_code}' \
-      'https://bldr.habitat.sh/v1/depot/channels/chef/stable/pkgs/hab/latest?target=x86_64-linux') || curl_status=$?
-    printf 'Public chef/hab stable metadata probe: HTTP %s, curl exit %s\n' "$http_status" "$curl_status"
-  )
-fi
-
 HAB_BLDR_URL=http://localhost bash scripts/tests/storage-e2e.sh install-fresh
 
 # Configure only this disposable installation; the customer installer is unchanged.
@@ -103,7 +53,8 @@ chmod 0600 "$token_file"
 
 # Build a signed dependency-free fixture with the normal root key cache/results.
 hab origin key generate "$HAB_ORIGIN"
-fixture=$(mktemp -d /tmp/on-prem-storage-fixture.XXXXXXXX)
+# Studio mounts the checkout at /src; keep the build context inside it.
+fixture=$(mktemp -d "$repo/.storage-ci-fixture.XXXXXXXX")
 mkdir -p "$fixture/habitat"
 cat > "$fixture/habitat/plan.sh" <<'PLAN'
 pkg_name=storage-ci-artifact
@@ -125,7 +76,7 @@ do_install() {
 PLAN
 studio_version=$(hab --version | awk '{print $2}' | cut -d/ -f1)
 hab pkg install "chef/hab-studio/$studio_version" --channel base
-hab pkg build --keys "$HAB_ORIGIN" "$fixture"
+hab pkg build --keys "$HAB_ORIGIN" "${fixture#"$repo/"}"
 # shellcheck disable=SC1091
 source results/last_build.env
 : "${pkg_artifact:?Habitat build did not record an artifact filename}"
