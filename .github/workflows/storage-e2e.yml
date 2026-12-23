@@ -1,4 +1,4 @@
-name: Fresh installation storage test
+name: Single-node storage tests
 
 on:
   pull_request:
@@ -26,13 +26,32 @@ permissions:
   contents: read
 
 jobs:
-  fresh-install:
+  storage-test:
+    name: ${{ matrix.name }} (single-node)
     # Fork pull requests cannot access the package-registry secret.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: fresh
+            name: Fresh installation
+          - scenario: upgrade
+            name: MinIO to SeaweedFS upgrade
+          - scenario: recovery
+            name: Migration failure and recovery
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check out the legacy MinIO installer
+        if: matrix.scenario != 'fresh'
+        uses: actions/checkout@v4
+        with:
+          # Verified pre-SeaweedFS main revision: installer still provisions MinIO.
+          ref: 22339f95ff2d5a3c98233dc79c01ef6c4b78e343
+          path: .storage-baseline
 
       - name: Install test prerequisites
         run: |
@@ -51,9 +70,11 @@ jobs:
           printf '\nexport HAB_AUTH_TOKEN=%q\nexport BLDR_CHANNEL=%q\n' \
             "$HAB_AUTH_TOKEN" "$BLDR_CHANNEL" >> bldr.env
 
-      - name: Install Builder and verify artifact upload and download
-        run: sudo --preserve-env=GITHUB_ACTIONS bash scripts/tests/storage-ci.sh
+      - name: Run single-node storage scenario
+        env:
+          STORAGE_SCENARIO: ${{ matrix.scenario }}
+        run: sudo --preserve-env=GITHUB_ACTIONS bash scripts/tests/storage-ci.sh "$STORAGE_SCENARIO"
 
       - name: Remove installation credentials
         if: always()
-        run: sudo rm -f bldr.env
+        run: sudo rm -f bldr.env .storage-baseline/bldr.env

@@ -204,23 +204,41 @@ The `verify` phase rechecks stored artifacts and backend service state without
 installing or uninstalling anything. It can be run after restarting services to
 check persistence. Use `verify-frontend` for frontend-only checks on a split setup.
 
-## GitHub Actions fresh-install test
+## GitHub Actions single-node tests
 
-The `Fresh installation storage test` workflow runs on relevant same-repository
-pull requests, pushes to `main`, and manual dispatch. Fork pull requests are
-skipped because the package registry requires a secret. Configure the repository
-secret `HAB_AUTH_TOKEN` with a public Builder token authorized to download the
-required packages. This is separate from the local test token.
+The `Single-node storage tests` workflow runs on relevant same-repository pull
+requests, pushes to `main`, and manual dispatch. Fork pull requests are skipped
+because the package registry requires a secret. Configure the repository secret
+`HAB_AUTH_TOKEN` with a public Builder token authorized to download the required
+packages. This is separate from the local test token.
 
-The workflow uses a clean Ubuntu 24.04 runner and the `unstable` Builder channel
-by default; manual runs can select another channel containing updated packages.
-It runs the real installer, enables the API's `[provision]` account setup on the
-disposable installation, and reads the generated token without OAuth. The API
-package must render `[provision]` in its configuration. It builds a signed fixture,
-checks all five services, and runs `verify-fresh` to upload/download the artifact
-and compare SHA-256. No origin signing-key secret is required.
+Each matrix job has a clean Ubuntu 24.04 runner:
 
-`scripts/tests/storage-ci.sh` is the root-only entry point for this disposable-host
-test. It creates local configuration and services; don't run it on an existing
-Builder deployment. Upgrade, failure/recovery, and separate-backend scenarios
-remain manual tests.
+| Scenario | Checks |
+| --- | --- |
+| `fresh` | Real installation, all five services, package upload/download and SHA-256 verification. |
+| `upgrade` | Working MinIO baseline, artifact seeding, normal upgrade, migration completion, retained source data, existing artifact download and new upload/download. |
+| `recovery` | Working MinIO baseline and seeding, deliberately blocked migration, reported failure and retained source data, removal of the obstruction, normal installer retry and artifact verification. |
+
+The target Builder channel defaults to `unstable`; manual runs can select another
+channel containing the updated packages. Migration jobs check out the MinIO
+installer at commit `22339f95ff2d5a3c98233dc79c01ef6c4b78e343` (a verified MinIO-backed `main` revision)
+into `.storage-baseline` and install baseline packages from `on-prem-base`.
+The baseline channel must continue to contain MinIO-backed API/storage packages;
+the helper rejects a SeaweedFS baseline and requires all baseline services healthy.
+The current bootstrap installs the CLI before the baseline installer runs. The current checkout stays unchanged and is
+used for the actual upgrade and retry.
+
+For fresh installations the helper enables `[provision]` on the disposable API
+installation. The legacy API binary supports provisioning but its Habitat template
+doesn't render that section. Migration jobs stop the normal API, run its existing
+binary as `hab` with a private copy of the rendered config plus `[provision]`, wait
+for the generated token, stop that temporary process, and restart the normal
+service. No legacy package or customer installer is modified. The account/token
+persists in the database across the upgrade; no OAuth login is needed.
+
+The helper builds signed fixtures locally, so no signing-key secret is required.
+`scripts/tests/storage-ci.sh [fresh|upgrade|recovery]` is the root-only entry point
+(default: `fresh`). It creates local configuration and services; don't run it on
+an existing Builder deployment. The GitHub workflow prepares the baseline checkout
+for migration jobs. Separate-backend scenarios remain manual tests.

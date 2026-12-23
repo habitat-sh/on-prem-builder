@@ -179,4 +179,66 @@ echo '--- Storage readiness tolerates startup delays and rejects unavailable sto
     exit 1
   fi
 )
+echo '--- CI scenarios seed before migration and stop after failed phases'
+(
+  sed -n '/^run_scenario() {/,/^}/p' "$repo/scripts/tests/storage-ci.sh" >"$work/ci-functions"
+  cat >"$work/ci-scenario" <<'CI_SCENARIO'
+#!/bin/bash
+set -euo pipefail
+source "$1"
+scenario=$2 fail_phase=$3 log=$4
+bash() {
+  [[ "$1" == scripts/tests/storage-e2e.sh ]]
+  printf '%s\n' "$2" >>"$log"
+  if [[ "$2" == "$fail_phase" ]]; then return 17; fi
+}
+run_scenario "$scenario"
+CI_SCENARIO
+  for scenario in fresh upgrade recovery; do
+    : >"$work/ci-phases"
+    bash "$work/ci-scenario" "$work/ci-functions" "$scenario" '' "$work/ci-phases"
+    case "$scenario" in
+      fresh) expected=verify-fresh ;;
+      upgrade) expected=$'seed\nupgrade' ;;
+      recovery) expected=$'seed\nfailure\nrecover' ;;
+    esac
+    [[ $(cat "$work/ci-phases") == "$expected" ]]
+  done
+  for fail_phase in seed failure; do
+    : >"$work/ci-phases"
+    status=0
+    bash "$work/ci-scenario" "$work/ci-functions" recovery "$fail_phase" "$work/ci-phases" || status=$?
+    [[ "$status" == 17 ]]
+    if grep -q '^recover$' "$work/ci-phases"; then
+      echo 'CI attempted recovery after an invalid failure scenario.' >&2
+      exit 1
+    fi
+  done
+)
+echo '--- CI rejects a failed or timed-out token bootstrap'
+(
+  sed -n '/^wait_for_token() {/,/^}/p' "$repo/scripts/tests/storage-ci.sh" >"$work/ci-functions"
+  # shellcheck source=/dev/null
+  source "$work/ci-functions"
+  token_file="$work/ci-token"
+  bootstrap_pid=""
+  # shellcheck disable=SC2317
+  sleep() { :; }
+  if wait_for_token >"$work/output" 2>&1; then
+    echo 'CI accepted token provisioning that never completed.' >&2
+    exit 1
+  fi
+  # Reap a real child to test early process termination without guessing a PID.
+  (exit 0) &
+  bootstrap_pid=$!
+  wait "$bootstrap_pid"
+  if wait_for_token >"$work/output" 2>&1; then
+    echo 'CI accepted an exited bootstrap without a token.' >&2
+    exit 1
+  fi
+  grep -q 'bootstrap exited' "$work/output"
+  printf 'synthetic-token' >"$token_file"
+  wait_for_token >"$work/output" 2>&1
+  [[ ! -s "$work/output" ]]
+)
 echo 'Installer and live-runner regression tests passed.'
