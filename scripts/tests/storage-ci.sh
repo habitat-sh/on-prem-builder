@@ -181,13 +181,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# systemd doesn't inherit this shell's environment. Hooks that invoke hab
-# also need license acceptance, including on the clean legacy baseline.
+# Hooks run as hab, while the Supervisor runs as root. Give the CLI a home
+# that the service account can access instead of inheriting /root.
+getent group hab >/dev/null || groupadd --system hab
+id -u hab >/dev/null 2>&1 || useradd --system --gid hab --no-create-home hab
+install -d -o hab -g hab -m 0700 /hab/storage-ci-home
+
 install -d /etc/systemd/system/hab-sup.service.d
 cat > /etc/systemd/system/hab-sup.service.d/storage-ci.conf <<'SUPERVISOR_ENV'
 [Service]
 Environment="HAB_NONINTERACTIVE=true"
 Environment="HAB_LICENSE=accept"
+Environment="HOME=/hab/storage-ci-home"
 SUPERVISOR_ENV
 systemctl daemon-reload
 
