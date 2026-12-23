@@ -154,7 +154,20 @@ token_file=/hab/svc/builder-api/var/ci-token/HAB_AUTH_TOKEN
 cleanup() {
   local status=$?
   stop_bootstrap
-  if ((status != 0)) && command -v hab >/dev/null 2>&1; then hab svc status || true; fi
+  if ((status != 0)); then
+    # Mask an early bootstrap token before printing diagnostics, even if the
+    # failure occurred before the normal token export at the end of setup.
+    if [[ "${GITHUB_ACTIONS:-}" == true && -s "$token_file" ]]; then
+      printf '::add-mask::%s\n' "$(cat "$token_file")"
+    fi
+    echo "Failure diagnostics: $scenario"
+    if command -v hab >/dev/null 2>&1; then hab svc status || true; fi
+    journalctl -u hab-sup --since "10 minutes ago" --no-pager -n 150 || true
+    if [[ -f "$STATE_DIR/token-bootstrap.log" ]]; then
+      echo 'Legacy API token bootstrap log:'
+      tail -n 80 "$STATE_DIR/token-bootstrap.log" || true
+    fi
+  fi
   if [[ -n "$fixture" ]]; then rm -rf "$fixture"; fi
   if [[ -n "$bootstrap_dir" ]]; then rm -rf "$bootstrap_dir"; fi
   exit "$status"
