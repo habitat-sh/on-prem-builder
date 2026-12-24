@@ -86,8 +86,11 @@ channels = ["stable"]
 token_path = "/hab/svc/builder-api/var/ci-token"
 CONFIG
   if [[ "$mode" == legacy ]]; then
-    HOME=/hab/svc/builder-api/data hab pkg exec "${BLDR_ORIGIN}/builder-api" \
-      chpst -u hab:hab -U hab:hab bldr-api start -c "$config" \
+    # The legacy package doesn't expose chpst. Switch users with the host's
+    # runuser, and set HOME before invoking the CLI as the service account.
+    runuser -u hab -- env HOME=/hab/svc/builder-api/data \
+      "$(command -v hab)" pkg exec "${BLDR_ORIGIN}/builder-api" \
+      bldr-api start -c "$config" \
       >"$STATE_DIR/token-bootstrap.log" 2>&1 &
     bootstrap_pid=$!
   fi
