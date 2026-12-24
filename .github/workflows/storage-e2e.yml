@@ -26,6 +26,15 @@ permissions:
   contents: read
 
 jobs:
+  storage-provisioning:
+    name: Storage provisioning checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check storage configuration and service flow
+        run: bash scripts/tests/storage.sh
+
   storage-test:
     name: ${{ matrix.name }} (single-node)
     # Fork pull requests cannot access the package-registry secret.
