@@ -11,7 +11,7 @@ title = "Manage Habitat On-Prem Builder"
 
 Use the following pages to manage your Habitat Builder deployment and data:
 
-- [Manage packages data stored with MinIO](minio).
+- [Manage packages data stored with SeaweedFS](seaweedfs).
 - [Manage package and user data stored with PostgreSQL](postgres).
 - [Rotate SSL certificates](ssl_cert_rotation).
 - [Upgrade your Chef Habitat On-Prem Builder deployment](upgrade).

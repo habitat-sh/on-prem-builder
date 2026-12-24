@@ -46,10 +46,10 @@ For more details on OAuth endpoints, see the Internet Engineering Task Force (IE
 
 You might need substantial storage for packages, so make sure you have enough free space on your filesystem.
 
-The package artifacts are stored in your MinIO instance by default, typically at the following location: `/hab/svc/builder-minio/data`. If you need more storage, create a mount at `/hab` and point it to your external storage.
+The package artifacts are stored in your SeaweedFS instance by default, typically at the following location: `/hab/svc/builder-seaweedfs/data`. If you need more storage, create a mount at `/hab` and point it to your external storage.
 You don't need to do this if you already have enough free space.
 
-If you want to use Artifactory instead of MinIO for object storage, see the [Artifactory documentation](../configure/artifactory).
+If you want to use Artifactory instead of SeaweedFS for object storage, see the [Artifactory documentation](../configure/artifactory).
 
 ### Get an SSL certificate
 
@@ -195,7 +195,7 @@ Follow these steps:
 
     ```shell
     hab-sup(AG): The habitat/builder-datastore service was successfully loaded
-    hab-sup(AG): The habitat/builder-minio service was successfully loaded
+    hab-sup(AG): The habitat/builder-seaweedfs service was successfully loaded
     hab-sup(AG): The habitat/builder-memcached service was successfully loaded
     hab-sup(AG): The habitat/builder-api service was successfully loaded
     hab-sup(AG): The habitat/builder-api-proxy service was successfully loaded
@@ -209,13 +209,6 @@ Follow these steps:
 
     It may take a few seconds for all services to start.
     If any services aren't in the `up` state, see the [troubleshooting documentation](../troubleshooting).
-
-## MinIO web UI
-
-Chef Habitat On-Prem Builder stores package artifacts in [MinIO](https://github.com/minio/minio).
-By default, the MinIO instance is available on port 9000 or on the port you specified in your `bldr.env` file.
-You can verify that the MinIO UI is available and log in with the credentials from your `bldr.env` file.
-A bucket for storing artifacts should already exist.
 
 ## Chef Habitat On-Prem Builder web UI
 
